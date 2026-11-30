@@ -112,6 +112,15 @@ class Settings(BaseSettings):
         description="Absolute tolerance of check_conservation for records whose expected total is zero (--atol wins).",
         ge=0,
     )
+    corner_ring_glob: str = Field(
+        default="corner_ring_mosaic_pet*.txt",
+        description="File pattern of the per-PET corner rings grid_probe writes in its run directory (tests/grid_probe/grid_probe.F90).",
+    )
+    corner_ring_atol_deg: float = Field(
+        default=5e-5,
+        description="Largest difference check_corner_ring allows between a ring corner and the supergrid, degrees (--atol-deg wins): above the spacing of single-precision numbers at 360 (3.05e-5), CECE issue 163's criterion; the measured difference is zero.",
+        ge=0,
+    )
     conservation_min_matches: int = Field(
         default=24,
         description="Smallest number of common time stamps check_conservation accepts (--min-matches wins): the hourly records inside a 24 h run.",

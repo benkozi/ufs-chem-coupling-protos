@@ -211,7 +211,7 @@ RUN --mount=type=cache,target=/repo/data,id=protos-data \
     && status=0 \
     && { ctest --test-dir build --output-on-failure -L "${CTEST_LABEL}" ${CTEST_ARGS} || status=$?; } \
     && echo "$status" > /out/ctest.status \
-    && runs="build/protos/met_catchem/run_*/ build/protos/cece_met/run_*/ build/protos/cece_met_catchem/run_*/" \
+    && runs="build/protos/met_catchem/run_*/ build/protos/cece_met/run_*/ build/protos/cece_met_catchem/run_*/ build/tests/grid_probe/run_*/" \
     && if [ "$status" -eq 0 ]; then \
          echo "ctest -L ${CTEST_LABEL}: passed"; \
          for d in $runs; do \
