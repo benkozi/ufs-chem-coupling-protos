@@ -28,8 +28,27 @@ foreach(LAYOUT IN ITEMS "6;1;1" "12;1;2" "24;2;2")
     grid_probe_np${RANKS}
     PROPERTIES
       FIXTURES_REQUIRED mockdata
+      FIXTURES_SETUP grid_probe_rings
       LABELS probe
       PASS_REGULAR_EXPRESSION "grid_probe: done"
       TIMEOUT 600
   )
 endforeach()
+
+# The rings the three runs wrote, against the supergrid tiles the mosaic names: every corner of every DE equals
+# the file's value, DEs sharing a corner hold the same bits, and the 12- and 24-PET rings (corners received
+# through the halo) equal the 6-PET rings (every corner owned). The checker's failure cases are in
+# tools/tests/test_check_corner_ring.py.
+find_program(UV_EXECUTABLE uv REQUIRED)
+add_test(
+  NAME corner_ring_matches_supergrid
+  COMMAND
+    ${UV_EXECUTABLE} run --no-sync python -m tools.check_corner_ring --fix-dir ${PROJECT_SOURCE_DIR}/data/C48/fix
+    --resolution C48 --run-dir ${CMAKE_CURRENT_BINARY_DIR}/run_np6 --run-dir ${CMAKE_CURRENT_BINARY_DIR}/run_np12
+    --run-dir ${CMAKE_CURRENT_BINARY_DIR}/run_np24
+  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+)
+set_tests_properties(
+  corner_ring_matches_supergrid
+  PROPERTIES FIXTURES_REQUIRED "mockdata;grid_probe_rings" LABELS probe TIMEOUT 120
+)
