@@ -1322,3 +1322,50 @@ CECE's own tests of the change (`extern/CECE/tests/nuopc_coupling`, not built in
 - A layout with a DE interior in both dimensions (3 x 3 DEs per tile or more).
 - CECE's whole test suite on the changed tree (807 of 808 before, section 18); no C++ file changed. CECE's harness ran against a synthetic CEDS file, not the real one.
 - `proto_cece_met_c96_np24` and `proto_cece_met_catchem_np12` are completion checks: neither has a conservation, log or growth check of its own.
+
+## 20. Build trees from a module environment (assay integration, 2026-11-30)
+
+The prototypes link CECE and CATChem from their build trees (sections 9 and 10), and until now the two CMake modules assumed the trees the image builds. [ufs-chem-assay](https://github.com/benkozi/ufs-chem-assay) will build the prototypes on Gaea C7 against spack-stack modules, where both trees look different. `cmake/catchem_build_tree.cmake` and `cmake/cece_build_tree.cmake` now follow the tree they are given; nothing changes in how they are used (`CATCHEM_ROOT`, `CECE_ROOT`, the trees at `<root>/build`).
+
+| | The image's tree | A module environment's tree | What the module links |
+| --- | --- | --- | --- |
+| CATChem's yaml-cpp | vendored, `_deps/yaml-cpp-build/libyaml-cpp.a` (namespace `catchem_yaml`) | none: configured with `-DCATCHEM_USE_SYSTEM_YAML_CPP=ON` | the archive when the tree has it, in the linker group; else `find_package(yaml-cpp)`'s target |
+| CATChem's Kokkos | off | `-DCATCHEM_ENABLE_KOKKOS=ON` | when the tree's `CMakeCache.txt` has `CATCHEM_ENABLE_KOKKOS` on: `Kokkos::kokkos`, `OpenMP::OpenMP_CXX` when Kokkos has the OpenMP backend, `${CMAKE_DL_LIBS}` (what CATChem links `cc_nuopc` with, its `CMakeLists.txt:591-609`) |
+| CECE's Kokkos Kernels | fetched by HELM's AXIS, `_deps/kokkos-kernels-build/libkokkoskernels.a` | none: AXIS took the installed package | the archive when the tree has it, in the linker group; else `find_package(KokkosKernels)`'s `Kokkos::kokkoskernels`, after the group and before Kokkos |
+
+The other twelve CATChem archives and the other CECE libraries are the same in both. A tree without the archive in an environment without the package stops the configure: `CATChem's yaml-cpp not found: ...`, `CECE's kokkos-kernels not found: ...`. A CATChem tree without a `CMakeCache.txt` is linked as a Kokkos-off build, with a warning. Each configure says what it chose, next to the existing `CATChem build tree:` and `CECE build tree:` lines:
+
+```text
+-- CATChem link set: vendored yaml-cpp; Kokkos OFF
+-- CECE link set: its own Kokkos Kernels
+```
+
+### Tests
+
+The image only ever has one layout of each tree, so the other one is held by stand-in trees: `tests/build_tree/standin` is a CMake project without a compiler (`LANGUAGES NONE`) that writes empty files at the paths the modules link, stubs the packages they look up, includes the two modules and fails on a wrong link set. It configures anywhere, on a Mac too:
+
+```bash
+cmake --fresh -S tests/build_tree/standin -B /tmp/build_tree -DCASE=environment -DPROTOS_CMAKE_DIR=$PWD/cmake
+```
+
+| Test | Label | What |
+| --- | --- | --- |
+| `build_tree_image` | `ci` | the image's trees: the vendored yaml-cpp and the fetched Kokkos Kernels are linked, no package is looked up |
+| `build_tree_environment` | `ci` | a module environment's trees: `yaml-cpp::yaml-cpp`, `Kokkos::kokkos` and `OpenMP::OpenMP_CXX` on CATChem's target, `Kokkos::kokkoskernels` on CECE's, neither archive |
+| `build_tree_no_kokkoskernels` | `ci` | no archive and no package: expects `CECE's kokkos-kernels not found:` (the rule's failure case) |
+| `build_tree_no_yaml_cpp` | `ci` | no archive and no package: expects `CATChem's yaml-cpp not found:` (the rule's failure case) |
+
+The two passing cases are judged by the configure's exit status, not by a line of its output: a CMake error that is not fatal lets the configure print its last line and still fail.
+
+### Measured (2026-11-30)
+
+| Run | Where | Result |
+| --- | --- | --- |
+| the four cases by hand, against the modules before the change | this Mac, CMake 4.3.3 | `image` passed; the other three stopped at `CATChem archive not found` (the red half) |
+| the same after the change | this Mac, CMake 4.3.3 | `image` and `environment` exit 0; the two failure cases stop with their messages |
+| the `image` case's two link sets, modules before against after | this Mac | identical, item for item |
+
+### Not run
+
+- `ctest -L ci` in the image (`tools/ci.sh test ci`), which is where the four tests run as registered and where the real trees are linked: with the next change, one cloud build for both.
+- A link against real trees from a module environment. The first is on Gaea C7; the Kokkos-on closure is read from CATChem's `CMakeLists.txt`, not from a link line.
