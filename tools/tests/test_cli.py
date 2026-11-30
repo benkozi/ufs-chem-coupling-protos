@@ -328,3 +328,88 @@ def test_realistic_profile_takes_its_own_defaults_file(
         == 0
     )
     assert mf.Manifest.from_yaml(out2 / "manifest.yaml").clock.duration_hours == 24
+
+
+# --- --fetch-only: the fix files alone, for a machine whose test nodes have no network ---------------------
+
+
+def test_fetch_only_fetches_the_fix_files_and_writes_nothing_else(
+    tmp_path: Path, fake_fetch: list[mf.FixFiles], caplog: pytest.LogCaptureFixture
+) -> None:
+    out = tmp_path / "C48"
+    with caplog.at_level(logging.INFO, logger=log.ROOT_NAME):
+        assert cli.main(["--resolution", "C48", "--out", str(out), "--fetch-only"]) == 0
+    assert len(fake_fetch) == 1
+    assert fake_fetch[0].directory == out / "fix"
+    # the fix directory is the only thing under --out: no inventories, no manifest
+    assert [p.name for p in out.iterdir()] == ["fix"]
+    assert sorted(p.name for p in (out / "fix").iterdir()) == sorted(
+        fixfiles.expected_names("C48")
+    )
+    assert "13 fix files" in caplog.text
+    assert "--fetch-only" in caplog.text
+
+
+def test_fetch_only_takes_the_fixture_arguments_of_the_realistic_profile(
+    tmp_path: Path, fake_fetch: list[mf.FixFiles]
+) -> None:
+    """The arguments of the realistic mock-data fixture plus the flag: the same fix directory, nothing generated."""
+    out = tmp_path / "C96_realistic"
+    argv = [
+        "--resolution",
+        "C96",
+        "--out",
+        str(out),
+        "--profile",
+        "realistic",
+        "--grid-factor",
+        "5",
+        "--fix-url",
+        "http://mirror.example/{resolution}/",
+        "--fetch-only",
+    ]
+    assert cli.main(argv) == 0
+    assert fake_fetch[0].directory == out / "fix"
+    assert fake_fetch[0].source_url == "http://mirror.example/C96/"
+    assert fake_fetch[0].mosaic.name == "C96_mosaic.nc"
+    # neither the ExtData tree nor the optics tables of the realistic profile
+    assert [p.name for p in out.iterdir()] == ["fix"]
+
+
+def test_fetch_only_failure_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def failing(*args: object, **kwargs: object) -> dict[str, int]:
+        del args, kwargs
+        raise fixfiles.FixFileError("server said no")
+
+    monkeypatch.setattr(fixfiles, "fetch", failing)
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert (
+            cli.main(["--resolution", "C48", "--out", str(tmp_path), "--fetch-only"])
+            == 1
+        )
+    assert "server said no" in caplog.text
+
+
+def test_fetch_only_still_validates_the_run_parameters(
+    tmp_path: Path, fake_fetch: list[mf.FixFiles], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A parameter set the generation would refuse is refused here too, before anything is fetched."""
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert (
+            cli.main(
+                [
+                    "--resolution",
+                    "C48",
+                    "--out",
+                    str(tmp_path),
+                    "--step-seconds",
+                    "700",
+                    "--fetch-only",
+                ]
+            )
+            == 2
+        )
+    assert "divide" in caplog.text
+    assert fake_fetch == []

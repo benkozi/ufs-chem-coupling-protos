@@ -172,6 +172,7 @@ Run from the repository root (`python -m`, not the script path: `uv` does not in
 | `--profile {analytic,realistic}` | `analytic` | which parameter set: the six mock categories, or CATChem's production inventories mirrored from the ExtData catalog (section 15) |
 | `--grid-factor N` | 1 | coarsen every inventory grid N times (N must divide the cell counts); the realistic profile's CI size is 10 |
 | `--fix-url URL` | the settings' `fix_url` (`$PROTOS_FIX_URL`, the EMC server) | directory URL template with `{resolution}` |
+| `--fetch-only` | off | fetch and validate the fix files under `--out` and stop: nothing is generated, no manifest is written (section 20) |
 | `--log-level LEVEL` | `$PROTOS_LOG_LEVEL` or `INFO` | logging through `tools/log.py` |
 
 Exit status: 0 on success, 1 when the fetch or the generation fails (logged at `ERROR`, traceback at `DEBUG`), 2 for a usage error (including a missing or invalid defaults file).
@@ -1364,6 +1365,28 @@ Two things in the tests held only for the image's GCC and ESMF 8.9.1:
 - `esmf_version` expected `ESMF_VERSION_STRING=8.9.1`. It now expects the version of the ESMF the build was configured with: `FindESMF` reads major, minor and revision from `esmf.mk` (`ESMF_VERSION`), the executable prints `esmf_version: major.minor.revision=<M>.<m>.<r> string=<ESMF_VERSION_STRING>` from the library it runs against, and the test matches the numbers. In the image that is still 8.9.1; under a module environment it is that environment's ESMF. A configure that cannot read the three numbers stops. `esmf_version_other_fails` is the failure case: the same executable against `0.0.0` must not pass (`WILL_FAIL`).
 - `esmApp` and `grid_probe` were compiled with `-Wall -ffree-line-length-none` whatever the compiler. These are gfortran's options and are now given under gfortran only (`$<COMPILE_LANG_AND_ID:Fortran,GNU>`). The sources have 39 lines over 132 columns, which is why gfortran needs the second; another compiler takes its own default.
 
+### Fix files ahead of time (`--fetch-only`)
+
+The mock-data fixtures download the FV3 fix files (section 8), each into its own `<out>/fix`. Where the tests run without a network (a compute node), the files are fetched beforehand on a node that has one, with the fixture's own arguments plus `--fetch-only`:
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C48 --out data/C48 --fetch-only
+```
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C96 --out data/C96 --fetch-only
+```
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C48 --out data/C48_realistic --profile realistic --grid-factor 10 --fetch-only
+```
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C96 --out data/C96_realistic --profile realistic --grid-factor 5 --fetch-only
+```
+
+The command validates its arguments and builds the manifest as the full run does, so the directory is the one the fixture will use; then it fetches, validates and stops. Under `--out` it leaves `fix/` and nothing else. The fixture's later run finds the files present and valid and downloads nothing (`0 downloaded, 13 already present`). Exit status 1 when a download or a validation fails, 2 for a usage error, as without the flag. The Python suite's `c48_fixture_dir` (three real C48 files in `data/fixtures/C48`, section 8) has no such command: copy `C48_mosaic.nc`, `C48_grid.tile1.nc` and `C48_grid_spec.tile1.nc` there from `data/C48/fix`.
+
 ### Measured (2026-11-30)
 
 | Run | Where | Result |
@@ -1372,8 +1395,11 @@ Two things in the tests held only for the image's GCC and ESMF 8.9.1:
 | the same after the change | this Mac, CMake 4.3.3 | `image` and `environment` exit 0; the two failure cases stop with their messages |
 | the `image` case's two link sets, modules before against after | this Mac | identical, item for item |
 | `tools/ci.sh test ci`, with both changes of this section | cloud builder | 51 of 51 in 277.2 s (46 before, plus the four `build_tree_*` tests and `esmf_version_other_fails`). The configure reports `CATChem link set: vendored yaml-cpp; Kokkos OFF` and `CECE link set: its own Kokkos Kernels`; `esmf_version` prints `major.minor.revision=8.9.1 string=8.9.1 beta snapshot`; `proto_cece_met_catchem` 54.4 s, the 12-PET run 42.0 s, the realistic run 77.6 s; conservation 1.530e-6 at 2021-03-23T02:00, 6-PET against 12-PET totals 1.197e-15: the values of section 19. `esmApp` and `grid_probe` compile under gfortran, which rejects their long lines without its option, so the option still reaches it |
+| `uv run pytest tools/tests --cov`, the pre-commit hooks on the two changed Python files | this Mac, natively | 310 passed (306 and the four `--fetch-only` tests), coverage 100 %; every hook passed |
+| `--fetch-only` on real files without the network: `--fix-url file://$PWD/data/{resolution}/fix/` into an empty directory, then again with an unreachable URL, then from a source that does not exist | this Mac, natively | `13 downloaded, 0 already present`, exit 0, `fix/` alone under `--out`; `0 downloaded, 13 already present`, exit 0; exit 1 with the download error |
 
 ### Not run
 
+- `--fetch-only` against the EMC server, and the four commands above followed by the fixtures on a node without a network: first on Gaea C7.
 - Anything under another compiler or another ESMF: the image has GCC 13 and ESMF 8.9.1 only, so the non-gfortran side of the flags and an `esmf_version` other than 8.9.1 are first exercised on Gaea C7.
 - A link against real trees from a module environment. The first is on Gaea C7; the Kokkos-on closure is read from CATChem's `CMakeLists.txt`, not from a link line.
