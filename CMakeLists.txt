@@ -58,6 +58,7 @@ message(STATUS "manifest coupling step: ${STEP_SECONDS} s")
 
 add_subdirectory(tests/smoke)
 add_subdirectory(tests/build_tree)
+add_subdirectory(tests/superbuild)
 add_subdirectory(tests/mockdata)
 add_subdirectory(tests/grid_probe)
 add_subdirectory(tests/genconfigs)
