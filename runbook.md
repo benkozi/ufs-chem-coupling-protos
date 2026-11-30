@@ -111,7 +111,7 @@ On the Mac, outside the container: `uv sync --frozen`, `uv run pre-commit run --
 | Path | Repository | Branch | Pinned commit |
 | --- | --- | --- | --- |
 | `extern/CATChem` | `https://github.com/benkozi/CATChem.git` (fork of `ufs-community/CATChem`) | `feature/cece-coupling-proto` (task 5, cut from upstream `develop` `b22dc16`; sections 11 and 14; upstream `develop` `af0232ea` merged in on 2026-11-24, section 18) | `aa6cd078` |
-| `extern/CECE` | `https://github.com/benkozi/CECE.git` (fork of `ufs-community/CECE`) | `feature/multi-tile-host-decomp` (task 4, cut from upstream `develop` `25f7209`; section 10; upstream `develop` `544ad82` merged in on 2026-11-24, section 18) | `a7dd236` (the merge `7225f3f` plus a fix to two example configs and the coupling harness registration) |
+| `extern/CECE` | `https://github.com/benkozi/CECE.git` (fork of `ufs-community/CECE`) | `feature/multi-tile-host-decomp` (task 4, cut from upstream `develop` `25f7209`; section 10; upstream `develop` `544ad82` merged in on 2026-11-24, section 18; the corner halo, section 19) | `a44f669` (`790154c` the corner halo and its tests, `a44f669` the harness registration and the docs page, on top of `a7dd236`) |
 
 `extern/CECE` carries `extern/helm` (NOAA-EMC/HELM, `5b7edff` since section 18) and `extern/yaml-cpp`; `extern/CATChem` carries `src/external/GOCART` and `src/external/musica` (unused with `CATCHEM_BUILD_MUSICA=OFF`).
 
@@ -534,7 +534,7 @@ Link check (task 3): `nm -C build/protos/met_catchem/esmApp` shows 990 `catchem_
 
 `extern/CECE` is pinned to `benkozi/CECE` branch `feature/multi-tile-host-decomp` (cut from upstream `develop` `25f7209`; `.gitmodules` names the fork over HTTPS for CI, the local remote may be SSH). The branch adds the **host-block path** to the cap: on a parent grid with `tileCount > 1` the cap no longer gathers global coordinates (that code places every tile's block at the same origin and is silently wrong on six tiles) but hands the core this PET's single DE block, centres and the true cell corners from the grid's CORNER stagger (`cece_cap_grid.F90` `cece_cap_extract_local_block`), through the new C ABI entry `cece_sim_create_from_esmf_block` (`GridSpec::from_esmf_block`, corners and `host_block` on `GridSpec`/`CeceGridSpec`). The core then runs the block as its whole grid (`BandDecomposition::whole_grid`, `CeceDriverOrchestrator` host-block constructor, `cece_driver_create_block`) and the regridder builds the destination mesh from the explicit corners (`build_block_mesh_with_corners`, `build_regrid_plan` corner arguments). `output.enabled` and `local_time.enabled` are refused on a host block (both gather by latitude band). The simulation also registers a core export field for every `nuopc.export_fields` species (on `develop` only `output.fields` entries get one, so a coupled run without NetCDF output could not bind its export: "unknown export species 'NO' (not present in export_state.fields)"). The single-tile paths are unchanged. Tests on the branch: `test_grid_spec_esmf` (block cases), `test_grid_spec_block` (gtest: shapes, wrapping, the block mesh equals the synthesized one on a uniform grid); they run in CECE's CI or dev container, not in this image (`CECE_BUILD_TESTING=OFF`, no GTest).
 
-Requirement of the path, measured with `tests/grid_probe` (`tools/ci.sh test probe -V`, 2026-10-27): a DE owns the closed `(nx+1) x (ny+1)` corner ring only when it reaches the tile's upper edges. At 6 PETs every DE is a whole tile (`48x48` cells, `49x49` corners); at 12 PETs the lower DE of a tile has `49x24` corners for `48x24` cells and the cap stops with `[CapGrid] DE on tile t owns an open corner ring … run with one DE per tile`. Multi-DE tiles need a corner halo (a later task); the task-4 runs use 6 PETs.
+**Corner ring (superseded on 2026-11-30, section 19).** As first written the path needed one DE per tile. Measured with `tests/grid_probe` on 2026-10-27: a DE owns the closed `(nx+1) x (ny+1)` corner ring only when it reaches the tile's upper edges; at 6 PETs every DE is a whole tile (`48x48` cells, `49x49` corners), at 12 PETs the lower DE of a tile has `49x24` corners for `48x24` cells, and the cap of that time stopped with `[CapGrid] DE on tile t owns an open corner ring`. The cap now fetches the missing corners from the neighbouring DEs, so any per-tile decomposition with one DE per PET runs.
 
 ### Build
 
@@ -591,7 +591,7 @@ The checker matches the two files by time stamp (24 common hourly stamps in a 24
 | `conservation_cece` | `ci` | the checker on that run against `data/C48/inventories/totals.yaml`, `--rtol` = the measured error rounded up (below) |
 | `conservation_cece_tight_tolerance_fails` | `ci` | the same with `--rtol 1e-15`, expects `exceeds rtol` (the rule's failure case) |
 | `proto_cece_met_c96` | `c96` | C96, 6 PETs, `FIXTURES_REQUIRED mockdata_c96`; by hand only |
-| `grid_probe_np6`, `grid_probe_np12` | `probe` | the corner-ring probe (`tests/grid_probe`), never part of `ci` |
+| `grid_probe_np6`, `grid_probe_np12`, `grid_probe_np24`, `corner_ring_matches_supergrid` | `probe` | the corner-ring probe (`tests/grid_probe`) at 1 x 1, 1 x 2 and 2 x 2 DEs per tile and the comparison of its rings with the supergrid (section 19), never part of `ci` |
 
 ### Measured (2026-10-27, `tools/ci.sh test ci` on the cloud builder's amd64 node)
 
@@ -608,7 +608,7 @@ Why the error is not zero: AXIS normalizes by destination polygon area and treat
 
 ### Caveats
 
-- One DE per tile (6 PETs) until the corner halo exists; the cap says so by name at 12 PETs.
+- Written for one DE per tile (6 PETs); several DEs per tile run since 2026-11-30 (section 19).
 - `esmApp` now links three yaml-cpp copies (CATChem's vendored `catchem_yaml::`, ESMF's embedded `YAML::`, CECE's shared spack `YAML::` 0.8.0): `nm -C` on the linked `esmApp` shows 990 `catchem_yaml::` and 770 `YAML::` symbols defined in the executable (unchanged from task 3) and `ldd` one shared `libyaml-cpp` (CECE's spack 0.8.0); the prototype runs and CECE parses its YAML, so the two `YAML::` copies coexist at run time. Which definition CECE's shared library binds to was not checked (`LD_DEBUG=bindings` would tell); a mismatch would surface as a parse failure or a crash in CECE's config reader, neither seen.
 - The CECE shared libraries are reached through the rpath baked into `esmApp`; an executable built elsewhere against the same tree needs the same three directories (`/opt/cece/build`, `…/extern/helm/libs/amio`, `…/extern/helm/libs/logs`) on its rpath or `LD_LIBRARY_PATH`.
 - CECE's `end_time` is the run's stop time: a shorter one freezes the export after CECE reports completion (the cap logs "already complete"); a run longer than the inventory's 25 records fails in CECE (`taxmode: limit`), by design.
@@ -727,7 +727,7 @@ uv run python -m tools.check_conservation --expected data/C48/inventories/totals
 | CATChem diagnostics off (`diagnostics.output.enabled: false`) | aqmio's NetCDF output is not needed by any check; switch it on in a copy for a by-hand run |
 | `met.tracers` of the manifest: `so2`, `no3`, `oh`, `h2o2` (kg/kg), `so4`, `oc1`, `oc2`, `bc1`, `bc2` (ug/kg) after `sphum` and `seas1..5` | the applied species accumulate in the host tracer field across steps; `dms_in` stays CATChem-internal (neither gas nor aerosol in the species file, the cap would refuse it) |
 
-Other changes: CATChem logs `CATChem: emission import <name> ShareStatusField=<value>` for every bound emission import and refuses `not shared` (companion change on `feature/cece-coupling-proto`); MET logs `MET: tracer <name> area-weighted sum <x> at <hour>` on the hour; `esmApp` prints `<prototype>: memory per PET max virt <v> KB phys <p> KB (after init|at end)` (`ESMF_VMGetMemInfo`, current not peak); the driver refuses CECE with more than one DE per tile (`CECE needs one DE per tile`), on every PET, before CECE starts: inside CECE the PETs with an open corner ring fail while the others wait in a collective.
+Other changes: CATChem logs `CATChem: emission import <name> ShareStatusField=<value>` for every bound emission import and refuses `not shared` (companion change on `feature/cece-coupling-proto`); MET logs `MET: tracer <name> area-weighted sum <x> at <hour>` on the hour; `esmApp` prints `<prototype>: memory per PET max virt <v> KB phys <p> KB (after init|at end)` (`ESMF_VMGetMemInfo`, current not peak); until 2026-11-30 the driver refused CECE with more than one DE per tile (`CECE needs one DE per tile`), a guard removed with CECE's corner halo (section 19).
 
 ### Run directory
 
@@ -742,7 +742,7 @@ Other changes: CATChem logs `CATChem: emission import <name> ShareStatusField=<v
 | `growth_cece_met_catchem` | `ci` | MET's hourly `so2` sum at the last hour exceeds the first |
 | `conservation_cece_met_catchem` | `ci` | `anthro/SO2` level 1 against `totals.yaml` at the 24 hourly stamps, levels 2..127 zero, `--rtol 2e-6` |
 | `conservation_cece_met_catchem_tight_tolerance_fails` | `ci` | the same at `--rtol 1e-15`, passes on `exceeds rtol` |
-| `gen_configs_c48_np12`, `proto_cece_met_catchem_np12_fails` | `ci` | a 12-PET set; the run stops on `CECE needs one DE per tile` through a normal finalize |
+| `gen_configs_c48_np12`, `proto_cece_met_catchem_np12` | `ci` | a 12-PET set (1 x 2 DEs per tile); the run completes 120 steps (until 2026-11-30 the test was `proto_cece_met_catchem_np12_fails` and asserted the driver's refusal `CECE needs one DE per tile`; section 19) |
 | `gen_configs_c96`, `proto_cece_met_catchem_c96` | `c96` | the C96 set and run (6 PETs); registered, not run |
 
 `tests/log_check.cmake` (`cmake -DRUN_DIR=<dir> -DSPEC=<file> -P tests/log_check.cmake`) reads a spec of `require`, `forbid`, `count <n>` and `grow` directives (POSIX extended regular expressions, `grep -E`) and fails on the first one that does not hold.
@@ -760,7 +760,7 @@ Other changes: CATChem logs `CATChem: emission import <name> ShareStatusField=<v
 
 ### Caveats
 
-- 6 PETs only: several DEs per tile need a corner halo in CECE's host-block path (task 9).
+- Measured at 6 PETs; the 12-PET run exists since 2026-11-30 (section 19).
 - Point sources are off; the file readers stay in CATChem until task 7's switch.
 - The 574.7 s above was OpenMP oversubscription, fixed since (section 13): with `OMP_NUM_THREADS` unset, CECE's Kokkos gave each of the 6 PETs all 16 cores. The memory is not a per-step leak: it plateaus at about 2.1-2.35 GB per PET within the first minute, as CECE's AMIO staging pools (one per data file, buffers of at least 32 MiB) fill; their sizing is a separate change.
 - `no3` is both the anthro `NO` target (`add`) and a gmi oxidant (`replace`): it is not an accumulating tracer.
@@ -1254,3 +1254,71 @@ git -C extern/CECE submodule update --init extern/helm
 **The C96 three-component run** (`proto_cece_met_catchem_c96`, its first run): 120 steps in 240.4 s on 6 PETs, one `96x96` block with `97x97` corners per PET, 1.14 GB per PET after initialization and 2.27 GB at the end, `so2` growing to 2.557e6, no `ERROR` line in any PET log. Its stdout is not tee'd and it has no log, growth or conservation check registered, so a CATChem process failing on stdout would not have been seen (section 17's rule); the C48 runs carry those checks.
 
 Not done: the branches are merged, not rebased; nothing was pushed by the agent; the CEDS tests ran against a stand-in, not the real file; the gas chemistry with MUSICA on (above).
+
+## 19. Several DEs per tile: CECE's corner halo (CECE issue 163, 2026-11-30)
+
+CECE's host-block path hands the core each PET's DE with its true cell corners. ESMF pads the CORNER stagger on a tile's upper edges only, so with several DEs per tile most DEs do not own their last corner row, their last corner column, or both. Since `790154c` the cap fetches them from the neighbouring DEs with one ESMF halo of the corner coordinates during realize (`extern/CECE/src/driver/nuopc/cece_cap_grid.F90`, `cece_cap_extract_local_block`; described in `extern/CECE/docs/driver_configuration.md`), and a grid it rejects on one PET is rejected on all of them. Nothing changes in how the prototype is configured: the driver's `regdecomp_per_tile:` (default 1 x PETs/6) may now be any layout with CECE in the run, and the driver's refusal `CECE needs one DE per tile` is gone.
+
+Each PET logs `[CapGrid] corner ring: <a> corners owned, <b> from neighbouring DEs` next to `[Cap] Host grid block: ...`. A PET that stops because another PET rejected the grid logs `[CapGrid] <n> PET(s) rejected the parent grid; this PET stops with them`.
+
+### Why an ESMF halo
+
+- A Grid's own coordinate arrays cannot be haloed (its total region is its exclusive region, ESMF_refdoc 32.3.19), so the cap copies the corners into a CORNER-stagger field with an upper halo width of one and halos that (ESMF_refdoc 27.6.10, 27.6.60).
+- HELM's HALO library exchanges data between ranks once it is told the neighbours, the counts and the indices. It does not derive them from an ESMF grid, which is the part this needs; ESMF derives them from the grid the cap already holds.
+- Corners read from the supergrid file would bypass the grid the weather model's ATM component provides.
+- The weather model builds its forecast grid with `ESMF_GridCreateCubedSphere` and ESMF's default corner padding (`UFSATM/fv3/module_fcst_grid_comp.F90:227-293`), the case tested here. A CORNER stagger without padding is neither refused nor supported.
+
+### Commands
+
+The probe and the comparison of its rings with the supergrid (label `probe`, never part of `ci`):
+
+```bash
+tools/ci.sh test probe -V
+```
+
+`grid_probe <mosaic> <tile directory/> [<DEs along i> <DEs along j>]` runs the halo on the mosaic, on ESMF's analytic cubed sphere and on a cubed sphere without corner padding, and writes each PET's ring to `corner_ring_mosaic_pet<p>.txt` in its run directory (`build/tests/grid_probe/run_np{6,12,24}/`; the `Dockerfile` test stage exports them to `build/ci-out/<label>/`). The comparison by hand:
+
+```bash
+uv run python -m tools.check_corner_ring --fix-dir data/C48/fix --resolution C48 --run-dir build/ci-out/probe/build/tests/grid_probe/run_np6 --run-dir build/ci-out/probe/build/tests/grid_probe/run_np12 --run-dir build/ci-out/probe/build/tests/grid_probe/run_np24
+```
+
+The first `--run-dir` is the reference. Exit status 0 when every corner equals the supergrid's value at every second point within `--atol-deg` (default 5e-5, `PROTOS_CORNER_RING_ATOL_DEG`), DEs sharing a corner hold the same bits, no corner is missing and none differs from the reference; 1 when one of these fails; 2 for a usage error. It runs natively on a Mac (the Python NetCDF library reads the fix files there).
+
+The C96 case, on request like every `c96` test:
+
+```bash
+tools/ci.sh test c96 -R np24
+```
+
+### Tests
+
+| Test | Label | What it checks |
+| --- | --- | --- |
+| `grid_probe_np6`, `grid_probe_np12`, `grid_probe_np24` | `probe` | the halo at 1 x 1, 1 x 2 and 2 x 2 DEs per tile; fixture of the next |
+| `corner_ring_matches_supergrid` | `probe` | `tools.check_corner_ring` on the three runs' rings |
+| `proto_cece_met_np12` | `ci` | CECE and MET at 12 PETs complete 120 steps |
+| `log_cece_met_np12` | `ci` | 12 PETs report `48x24` blocks with `49x25` corners; six report 1176 corners owned and 49 from neighbours, six all 1225 |
+| `conservation_cece_np12` | `ci` | the 12-PET totals against the inventory at the 6-PET tolerance (2e-6) |
+| `totals_cece_np12_equal_np6` | `ci` | MET's totals of the 6- and 12-PET runs at every step, within 1e-12 |
+| `proto_cece_met_catchem_np12` | `ci` | the three components at 12 PETs complete 120 steps |
+| `proto_cece_met_c96_np24` | `c96` | C96 at 2 x 2 DEs per tile on 24 PETs completes 120 steps |
+
+CECE's own tests of the change (`extern/CECE/tests/nuopc_coupling`, not built in this image: `CECE_BUILD_TESTING=OFF`): `test_cap_corner_ring_np{6,12,24}`, two comparisons of the 12- and 24-rank rings with the 6-rank ones, `test_cap_corner_ring_failure_is_collective`, `test_cap_corner_ring_open_count`, and scenarios 5e to 5g of `test_nuopc_field_coupling`.
+
+### Measured (2026-11-30)
+
+| Run | Where | Result |
+| --- | --- | --- |
+| `tools/ci.sh test probe -V` | cloud builder | 4 of 4. Mosaic and analytic cubed sphere: every ring closed at all three layouts, each haloed corner the right one. The cubed sphere without padding also reports closed rings, filled from other tiles |
+| `tools.check_corner_ring` on those rings | this Mac, natively, and as a CTest test on the cloud builder | 14 406 corners at 6, 12 and 24 PETs: difference from the supergrid 0 in both coordinates, no two DEs disagree, none missing, none differs from the 6-PET run |
+| CECE's nine tests (a session-local scratch image stage with `CECE_BUILD_TESTING=ON` and a synthetic CEDS stand-in) | cloud builder | 9 of 9. Rings at 12 and 24 ranks bit for bit the 6-rank ones; the sink's export bit for bit equal between 1 x 1, 1 x 2 and 2 x 2 DEs per tile; with 12 ranks on six DEs all 12 PETs stop together |
+| `tools/ci.sh test "ci\|probe"` | cloud builder | 50 of 50 in 278.5 s. `proto_cece_met_np12` 8.3 s (6 PETs: 11.5 s); conservation at 12 PETs 1.530e-6 at 2021-03-23T02:00, the 6-PET value and stamp; 6-PET against 12-PET totals differ by at most 1.2e-15 over 120 steps; `proto_cece_met_catchem_np12` 41.4 s and 661 MB per PET at the end (6 PETs: 54.3 s, 880 MB) |
+| `tools/ci.sh test c96 -R np24` | cloud builder | 2 of 2. `proto_cece_met_c96_np24` 27.9 s on 24 ranks of a 16-core node, `48x48` blocks with `49x49` corners; per tile the DEs report 2304 + 97, 2352 + 49, 2352 + 49 and 2401 + 0 corners (owned + from neighbours); 318 MB per PET at the end; no `ERROR` line |
+| `uv run pytest tools/tests`, the pre-commit hooks on the changed files | this Mac, natively | 306 passed, coverage 100 %; every hook passed |
+
+### Not run
+
+- The weather model's `catchem_control` layout (C96, 4 x 8 DEs per tile, 192 PETs): not on a 16-core builder. It is task 10's, on an HPC system.
+- A layout with a DE interior in both dimensions (3 x 3 DEs per tile or more).
+- CECE's whole test suite on the changed tree (807 of 808 before, section 18); no C++ file changed. CECE's harness ran against a synthetic CEDS file, not the real one.
+- `proto_cece_met_c96_np24` and `proto_cece_met_catchem_np12` are completion checks: neither has a conservation, log or growth check of its own.
