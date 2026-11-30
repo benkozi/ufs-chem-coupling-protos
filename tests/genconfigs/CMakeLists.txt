@@ -52,7 +52,8 @@ set_tests_properties(
     TIMEOUT 120
 )
 
-# Task 6: a 12-PET C48 set (2 DEs per tile) for the corner-ring failure case of proto_cece_met_catchem.
+# A 12-PET C48 set (1 x 2 DEs per tile) for proto_cece_met_catchem_np12, the three-component run on a layout
+# that needs CECE's corner halo.
 add_test(
   NAME gen_configs_c48_np12
   COMMAND

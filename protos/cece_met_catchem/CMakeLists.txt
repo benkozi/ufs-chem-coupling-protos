@@ -210,25 +210,25 @@ set_tests_properties(
     TIMEOUT 120
 )
 
-# 12 PETs (2 DEs per tile) need a corner halo CECE's host-block path does not have (deferred to task 9). The
-# driver refuses the layout on every PET before CECE starts; inside CECE the PETs with an open corner ring
-# would fail while the others wait in a collective, a hang until the TIMEOUT.
+# 12 PETs (1 x 2 DEs per tile): the three-component run on a layout where half the DEs do not own their whole
+# corner ring and CECE's cap closes it with the corner halo (CECE issue 163). Until that existed the driver
+# refused the layout and this test asserted the refusal.
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np12)
 add_test(
-  NAME proto_cece_met_catchem_np12_fails
+  NAME proto_cece_met_catchem_np12
   COMMAND
     ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 12 ${MPIEXEC_PREFLAGS}
     $<TARGET_FILE:esmApp> ${PROJECT_BINARY_DIR}/gen/C48_np12/esm.configure
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np12
 )
 set_tests_properties(
-  proto_cece_met_catchem_np12_fails
+  proto_cece_met_catchem_np12
   PROPERTIES
     FIXTURES_REQUIRED "mockdata;genconfigs_np12"
     LABELS ci
-    PASS_REGULAR_EXPRESSION "CECE needs one DE per tile"
+    PASS_REGULAR_EXPRESSION "cece_met_catchem: completed 120 steps"
     FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG"
-    TIMEOUT 300
+    TIMEOUT 600
 )
 
 # Profiling (label `profile`, never `ci`; runbook section 13): the C48 run with ESMF's profiler, whose

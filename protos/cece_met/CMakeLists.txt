@@ -77,6 +77,18 @@ cece_met_run(proto_cece_met C48 6 120 mockdata ci 1800)
 set_tests_properties(proto_cece_met PROPERTIES FIXTURES_SETUP cece_met_run)
 cece_met_run(proto_cece_met_c96 C96 6 120 mockdata_c96 c96 7200)
 
+# Several DEs per tile (CECE issue 163): only a DE on both upper edges of its tile owns its whole corner ring;
+# CECE's cap closes the others with a halo of the corner coordinates. 12 PETs is the driver's default 1 x 2
+# DEs per tile; the C96 case is 2 x 2 on 24 PETs (regdecomp_per_tile), run on request like every c96 test.
+cece_met_run(proto_cece_met_np12 C48 12 120 mockdata ci 1800)
+set_tests_properties(proto_cece_met_np12 PROPERTIES FIXTURES_SETUP cece_met_np12_run)
+file(READ ${CMAKE_CURRENT_BINARY_DIR}/esm.C96.configure _cece_met_c96_config)
+file(
+  WRITE ${CMAKE_CURRENT_BINARY_DIR}/esm.C96_2x2.configure
+  "${_cece_met_c96_config}\n# 2 x 2 DEs per tile (24 PETs)\nregdecomp_per_tile: 2 2\n"
+)
+cece_met_run(proto_cece_met_c96_np24 C96_2x2 24 120 mockdata_c96 c96 7200)
+
 # Issue 16: CECE takes its grid from MET's realized tracer field (CECE_SetHostGeometry), not from a grid the
 # driver attaches. The cap's provenance lines are the evidence, on the PET logs.
 set(_log_check ${PROJECT_SOURCE_DIR}/tests/log_check.cmake)
@@ -100,6 +112,27 @@ add_test(
     -DSPEC=${CMAKE_CURRENT_BINARY_DIR}/log_cece_met.spec -P ${_log_check}
 )
 set_tests_properties(log_cece_met PROPERTIES FIXTURES_REQUIRED cece_met_run LABELS ci TIMEOUT 120)
+
+# The 12-PET run: every PET reports a 48x24 block with its closed 49x25 corner ring, and the lower DE of each
+# tile reports the corner row it received from the upper one.
+file(
+  WRITE ${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_np12.spec
+  [=[
+require \[Cap\] grid source: host field ATM/inst_tracer_mass_frac \(tileCount=6, local DE [0-9]+ of tile [1-6]\)
+count 12 PET[0-9]+ +\[Cap\] Host grid block: .* \(48x24\), corners 49x25
+count 6 PET[0-9]+ +\[CapGrid\] corner ring: 1176 corners owned, 49 from neighbouring DEs
+count 6 PET[0-9]+ +\[CapGrid\] corner ring: 1225 corners owned, 0 from neighbouring DEs
+forbid open corner ring
+require MET: hosted import extemis_anthro_NO ShareStatusField=shared
+]=]
+)
+add_test(
+  NAME log_cece_met_np12
+  COMMAND
+    ${CMAKE_COMMAND} -DRUN_DIR=${CMAKE_CURRENT_BINARY_DIR}/run_C48_np12
+    -DSPEC=${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_np12.spec -P ${_log_check}
+)
+set_tests_properties(log_cece_met_np12 PROPERTIES FIXTURES_REQUIRED cece_met_np12_run LABELS ci TIMEOUT 120)
 
 # The component-order rule's failure case: the driver runs each initialize phase over its children in
 # EARTH_component_list order, so with CECE listed before ATM (the label of MET, the analytic provider) the cap finds its tracer field unrealized and
@@ -201,6 +234,33 @@ add_test(NAME conservation_cece COMMAND ${_checker} --rtol 2e-6 WORKING_DIRECTOR
 set_tests_properties(
   conservation_cece
   PROPERTIES FIXTURES_REQUIRED "mockdata;cece_met_run" LABELS ci TIMEOUT 120
+)
+# The same check and tolerance on the 12-PET run, and MET's totals of the two runs against each other at every
+# coupling step: a cell's weights do not depend on the block it sits in, so only the order of the global sum
+# differs between 6 and 12 PETs.
+add_test(
+  NAME conservation_cece_np12
+  COMMAND
+    ${UV_EXECUTABLE} run --no-sync python -m tools.check_conservation --expected
+    ${PROJECT_SOURCE_DIR}/data/C48/inventories/totals.yaml --actual
+    ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np12/met_import_totals.yaml --category anthro --variable NO --rtol 2e-6
+  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+)
+set_tests_properties(
+  conservation_cece_np12
+  PROPERTIES FIXTURES_REQUIRED "mockdata;cece_met_np12_run" LABELS ci TIMEOUT 120
+)
+add_test(
+  NAME totals_cece_np12_equal_np6
+  COMMAND
+    ${UV_EXECUTABLE} run --no-sync python -m tools.check_conservation --expected
+    ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np6/met_import_totals.yaml --actual
+    ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np12/met_import_totals.yaml --category anthro --variable NO --rtol 1e-12
+  WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+)
+set_tests_properties(
+  totals_cece_np12_equal_np6
+  PROPERTIES FIXTURES_REQUIRED "cece_met_run;cece_met_np12_run" LABELS ci TIMEOUT 120
 )
 add_test(NAME conservation_cece_tight_tolerance_fails COMMAND ${_checker} --rtol 1e-15 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 set_tests_properties(
