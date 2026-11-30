@@ -12,6 +12,10 @@
 #                   holds one model's sources)
 #   unknown_target  the failure case: a name that is not a target stops the configure by name
 
+# A script has no policies set until it asks for them, and an older CMake (the image's 3.28) then refuses
+# IN_LIST below; a newer one (4.x) no longer has the old behaviour, so only the older one shows the omission.
+cmake_minimum_required(VERSION 3.28)
+
 set(_cases all one_model unknown_target)
 if(NOT CASE IN_LIST _cases OR NOT REPO OR NOT WORK)
   message(
