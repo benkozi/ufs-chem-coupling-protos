@@ -102,7 +102,7 @@ tools/ci.sh test wm
 | pytest | `git config --global --add safe.directory /repo && uv sync --frozen && uv run pytest tools/tests --cov --cov-report=term --cov-report=html:coverage-html` |
 | ctest | `git config --global --add safe.directory /repo && uv sync --frozen && cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure -L ci` |
 
-`ctest -L ci` runs the two smoke tests in `tests/smoke/` (`mpi_smoke`, 2 ranks, expects `ranks=2`; `esmf_version`, expects `ESMF_VERSION_STRING=8.9.1…`), the `make_mock_data` fixture test in `tests/mockdata/` (section 8), which downloads the C48 fix files on first run, and the task-3 prototype tests in `protos/met_catchem/` (section 9: the manifest dump, the PET-rule failure case and the C48 runs on 6 and 12 PETs). The `build/` and `data/` directories on the bind mount are created by the container; both are git-ignored and outside the Docker build context.
+`ctest -L ci` runs the two smoke tests in `tests/smoke/` (`mpi_smoke`, 2 ranks, expects `ranks=2`; `esmf_version`, expects the version of the ESMF the build was configured with, section 20), the `make_mock_data` fixture test in `tests/mockdata/` (section 8), which downloads the C48 fix files on first run, and the task-3 prototype tests in `protos/met_catchem/` (section 9: the manifest dump, the PET-rule failure case and the C48 runs on 6 and 12 PETs). The `build/` and `data/` directories on the bind mount are created by the container; both are git-ignored and outside the Docker build context.
 
 On the Mac, outside the container: `uv sync --frozen`, `uv run pre-commit run --all-files`, `uv run pytest tools/tests --cov` (host Python is 3.14 per `.python-version`; the image uses its own 3.12.3).
 
@@ -1357,6 +1357,13 @@ cmake --fresh -S tests/build_tree/standin -B /tmp/build_tree -DCASE=environment 
 
 The two passing cases are judged by the configure's exit status, not by a line of its output: a CMake error that is not fatal lets the configure print its last line and still fail.
 
+### Tests that assumed the image's toolchain
+
+Two things in the tests held only for the image's GCC and ESMF 8.9.1:
+
+- `esmf_version` expected `ESMF_VERSION_STRING=8.9.1`. It now expects the version of the ESMF the build was configured with: `FindESMF` reads major, minor and revision from `esmf.mk` (`ESMF_VERSION`), the executable prints `esmf_version: major.minor.revision=<M>.<m>.<r> string=<ESMF_VERSION_STRING>` from the library it runs against, and the test matches the numbers. In the image that is still 8.9.1; under a module environment it is that environment's ESMF. A configure that cannot read the three numbers stops. `esmf_version_other_fails` is the failure case: the same executable against `0.0.0` must not pass (`WILL_FAIL`).
+- `esmApp` and `grid_probe` were compiled with `-Wall -ffree-line-length-none` whatever the compiler. These are gfortran's options and are now given under gfortran only (`$<COMPILE_LANG_AND_ID:Fortran,GNU>`). The sources have 39 lines over 132 columns, which is why gfortran needs the second; another compiler takes its own default.
+
 ### Measured (2026-11-30)
 
 | Run | Where | Result |
@@ -1364,8 +1371,9 @@ The two passing cases are judged by the configure's exit status, not by a line o
 | the four cases by hand, against the modules before the change | this Mac, CMake 4.3.3 | `image` passed; the other three stopped at `CATChem archive not found` (the red half) |
 | the same after the change | this Mac, CMake 4.3.3 | `image` and `environment` exit 0; the two failure cases stop with their messages |
 | the `image` case's two link sets, modules before against after | this Mac | identical, item for item |
+| `tools/ci.sh test ci`, with both changes of this section | cloud builder | 51 of 51 in 277.2 s (46 before, plus the four `build_tree_*` tests and `esmf_version_other_fails`). The configure reports `CATChem link set: vendored yaml-cpp; Kokkos OFF` and `CECE link set: its own Kokkos Kernels`; `esmf_version` prints `major.minor.revision=8.9.1 string=8.9.1 beta snapshot`; `proto_cece_met_catchem` 54.4 s, the 12-PET run 42.0 s, the realistic run 77.6 s; conservation 1.530e-6 at 2021-03-23T02:00, 6-PET against 12-PET totals 1.197e-15: the values of section 19. `esmApp` and `grid_probe` compile under gfortran, which rejects their long lines without its option, so the option still reaches it |
 
 ### Not run
 
-- `ctest -L ci` in the image (`tools/ci.sh test ci`), which is where the four tests run as registered and where the real trees are linked: with the next change, one cloud build for both.
+- Anything under another compiler or another ESMF: the image has GCC 13 and ESMF 8.9.1 only, so the non-gfortran side of the flags and an `esmf_version` other than 8.9.1 are first exercised on Gaea C7.
 - A link against real trees from a module environment. The first is on Gaea C7; the Kokkos-on closure is read from CATChem's `CMakeLists.txt`, not from a link line.

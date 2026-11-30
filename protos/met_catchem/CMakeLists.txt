@@ -18,7 +18,9 @@ set_target_properties(
     LINKER_LANGUAGE Fortran
     Fortran_MODULE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod
 )
-target_compile_options(esmApp PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-Wall;-ffree-line-length-none>)
+# gfortran's warnings and its switch for free-form lines over 132 columns; other compilers (ifx) take their
+# defaults and are not handed gfortran's options.
+target_compile_options(esmApp PRIVATE $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-Wall;-ffree-line-length-none>)
 
 # The driver configs: one per resolution, absolute paths, the coupling step (STEP_SECONDS, read from the
 # defaults file by the top-level CMakeLists.txt) so the run sequence and the manifest cannot drift.
