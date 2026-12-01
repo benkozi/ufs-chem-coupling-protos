@@ -36,8 +36,8 @@ Stages: `base` → `python`, `kokkos`, `cece`, `catchem` (independent, built in 
 | uv 0.10.7 | `/usr/local/bin/uv` | copied from `ghcr.io/astral-sh/uv:0.10.7`; `UV_PYTHON=/usr/bin/python3` (3.12.3), `UV_PROJECT_ENVIRONMENT=/opt/venv`, `PRE_COMMIT_HOME=/opt/pre-commit` |
 | Python tooling | `/opt/venv`, `/opt/pre-commit` | `uv sync --frozen --no-install-project` from `pyproject.toml`/`uv.lock`; pre-commit hook environments pre-baked |
 | Kokkos 5.1.1 | `/opt/kokkos` (`KOKKOS_ROOT`) | release tarball, `-DCMAKE_CXX_STANDARD=20 -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON`, Release |
-| CECE (`extern/CECE`) | `/opt/cece/src`, `/opt/cece/build`, `/opt/cece/install` (`CECE_ROOT=/opt/cece`) | Ninja, RelWithDebInfo, `-DENABLE_ESMF=ON -DCECE_BUILD_TESTING=OFF -DCECE_MPIEXEC_CONTAINER_FLAGS=ON -DKokkos_ROOT=/opt/kokkos -DCMAKE_DISABLE_FIND_PACKAGE_netCDF=ON` (see caveats: netCDF); configure output in `/opt/cece/configure.log` |
-| CATChem (`extern/CATChem`) | `/opt/catchem/src`, `/opt/catchem/build`, `/opt/catchem/install` (`CATCHEM_ROOT=/opt/catchem`) | **Unix Makefiles** (Ninja rejects the duplicate `.mod` outputs of `NUOPC_CATChem_cap` and `cc_nuopc`), RelWithDebInfo, `-DCATCHEM_BUILD_NUOPC=ON -DCATCHEM_BUILD_TESTING=OFF -DCATCHEM_ENABLE_KOKKOS=OFF -DCATCHEM_BUILD_MUSICA=OFF`; configure output in `/opt/catchem/configure.log` |
+| CECE (`extern/CECE`) | `/opt/cece/src`, `/opt/cece/build`, `/opt/cece/install` (`CECE_ROOT=/opt/cece`) | the superbuild's `cece` target since 2026-11-30 (section 20): Ninja, RelWithDebInfo, `-DENABLE_ESMF=ON -DCECE_BUILD_TESTING=OFF` from its recipe, and the image's own `-DCECE_MPIEXEC_CONTAINER_FLAGS=ON -DKokkos_ROOT=/opt/kokkos -DCMAKE_DISABLE_FIND_PACKAGE_netCDF=ON` (see caveats: netCDF); configure output in `/opt/cece/configure.log` |
+| CATChem (`extern/CATChem`) | `/opt/catchem/src`, `/opt/catchem/build`, `/opt/catchem/install` (`CATCHEM_ROOT=/opt/catchem`) | **Unix Makefiles** (Ninja rejects the duplicate `.mod` outputs of `NUOPC_CATChem_cap` and `cc_nuopc`), RelWithDebInfo; the superbuild's `catchem` target since 2026-11-30 (section 20), with its recipe `-DCATCHEM_BUILD_NUOPC=ON -DCATCHEM_BUILD_TESTING=OFF -DCATCHEM_ENABLE_KOKKOS=ON -DCATCHEM_BUILD_MUSICA=OFF -DCATCHEM_USE_SYSTEM_YAML_CPP=ON` against `/opt/kokkos` and the spack view's yaml-cpp (until then: Kokkos off and the vendored yaml-cpp); configure output in `/opt/catchem/configure.log` |
 | Prototype sources | `/opt/protos/src` | `COPY .`, the last layer; CI and `tools/ci.sh` bind-mount the live checkout at `/repo` instead |
 
 MPI as root in the container: `OMPI_ALLOW_RUN_AS_ROOT=1`, `OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1`, `OMPI_MCA_rmaps_base_oversubscribe=1` for any `mpirun`, and `PROTOS_MPIEXEC_PREFLAGS="--allow-run-as-root;--oversubscribe"`, which the top-level `CMakeLists.txt` copies into `MPIEXEC_PREFLAGS` when that cache variable is empty.
@@ -102,7 +102,7 @@ tools/ci.sh test wm
 | pytest | `git config --global --add safe.directory /repo && uv sync --frozen && uv run pytest tools/tests --cov --cov-report=term --cov-report=html:coverage-html` |
 | ctest | `git config --global --add safe.directory /repo && uv sync --frozen && cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure -L ci` |
 
-`ctest -L ci` runs the two smoke tests in `tests/smoke/` (`mpi_smoke`, 2 ranks, expects `ranks=2`; `esmf_version`, expects `ESMF_VERSION_STRING=8.9.1…`), the `make_mock_data` fixture test in `tests/mockdata/` (section 8), which downloads the C48 fix files on first run, and the task-3 prototype tests in `protos/met_catchem/` (section 9: the manifest dump, the PET-rule failure case and the C48 runs on 6 and 12 PETs). The `build/` and `data/` directories on the bind mount are created by the container; both are git-ignored and outside the Docker build context.
+`ctest -L ci` runs the two smoke tests in `tests/smoke/` (`mpi_smoke`, 2 ranks, expects `ranks=2`; `esmf_version`, expects the version of the ESMF the build was configured with, section 20), the `make_mock_data` fixture test in `tests/mockdata/` (section 8), which downloads the C48 fix files on first run, and the task-3 prototype tests in `protos/met_catchem/` (section 9: the manifest dump, the PET-rule failure case and the C48 runs on 6 and 12 PETs). The `build/` and `data/` directories on the bind mount are created by the container; both are git-ignored and outside the Docker build context.
 
 On the Mac, outside the container: `uv sync --frozen`, `uv run pre-commit run --all-files`, `uv run pytest tools/tests --cov` (host Python is 3.14 per `.python-version`; the image uses its own 3.12.3).
 
@@ -172,6 +172,7 @@ Run from the repository root (`python -m`, not the script path: `uv` does not in
 | `--profile {analytic,realistic}` | `analytic` | which parameter set: the six mock categories, or CATChem's production inventories mirrored from the ExtData catalog (section 15) |
 | `--grid-factor N` | 1 | coarsen every inventory grid N times (N must divide the cell counts); the realistic profile's CI size is 10 |
 | `--fix-url URL` | the settings' `fix_url` (`$PROTOS_FIX_URL`, the EMC server) | directory URL template with `{resolution}` |
+| `--fetch-only` | off | fetch and validate the fix files under `--out` and stop: nothing is generated, no manifest is written (section 20) |
 | `--log-level LEVEL` | `$PROTOS_LOG_LEVEL` or `INFO` | logging through `tools/log.py` |
 
 Exit status: 0 on success, 1 when the fetch or the generation fails (logged at `ERROR`, traceback at `DEBUG`), 2 for a usage error (including a missing or invalid defaults file).
@@ -1322,3 +1323,159 @@ CECE's own tests of the change (`extern/CECE/tests/nuopc_coupling`, not built in
 - A layout with a DE interior in both dimensions (3 x 3 DEs per tile or more).
 - CECE's whole test suite on the changed tree (807 of 808 before, section 18); no C++ file changed. CECE's harness ran against a synthetic CEDS file, not the real one.
 - `proto_cece_met_c96_np24` and `proto_cece_met_catchem_np12` are completion checks: neither has a conservation, log or growth check of its own.
+
+## 20. Build trees from a module environment (assay integration, 2026-11-30)
+
+The prototypes link CECE and CATChem from their build trees (sections 9 and 10), and until now the two CMake modules assumed the trees the image builds. [ufs-chem-assay](https://github.com/benkozi/ufs-chem-assay) will build the prototypes on Gaea C7 against spack-stack modules, where both trees look different. `cmake/catchem_build_tree.cmake` and `cmake/cece_build_tree.cmake` now follow the tree they are given; nothing changes in how they are used (`CATCHEM_ROOT`, `CECE_ROOT`, the trees at `<root>/build`).
+
+| | The image's tree | A module environment's tree | What the module links |
+| --- | --- | --- | --- |
+| CATChem's yaml-cpp | vendored, `_deps/yaml-cpp-build/libyaml-cpp.a` (namespace `catchem_yaml`) | none: configured with `-DCATCHEM_USE_SYSTEM_YAML_CPP=ON` | the archive when the tree has it, in the linker group; else `find_package(yaml-cpp)`'s target |
+| CATChem's Kokkos | off | `-DCATCHEM_ENABLE_KOKKOS=ON` | when the tree's `CMakeCache.txt` has `CATCHEM_ENABLE_KOKKOS` on: `Kokkos::kokkos`, `OpenMP::OpenMP_CXX` when Kokkos has the OpenMP backend, `${CMAKE_DL_LIBS}` (what CATChem links `cc_nuopc` with, its `CMakeLists.txt:591-609`) |
+| CECE's Kokkos Kernels | fetched by HELM's AXIS, `_deps/kokkos-kernels-build/libkokkoskernels.a` | none: AXIS took the installed package | the archive when the tree has it, in the linker group; else `find_package(KokkosKernels)`'s `Kokkos::kokkoskernels`, after the group and before Kokkos |
+
+The other twelve CATChem archives and the other CECE libraries are the same in both. A tree without the archive in an environment without the package stops the configure: `CATChem's yaml-cpp not found: ...`, `CECE's kokkos-kernels not found: ...`. A CATChem tree without a `CMakeCache.txt` is linked as a Kokkos-off build, with a warning. Each configure says what it chose, next to the existing `CATChem build tree:` and `CECE build tree:` lines:
+
+```text
+-- CATChem link set: vendored yaml-cpp; Kokkos OFF
+-- CECE link set: its own Kokkos Kernels
+```
+
+### Tests
+
+The image only ever has one layout of each tree, so the other one is held by stand-in trees: `tests/build_tree/standin` is a CMake project without a compiler (`LANGUAGES NONE`) that writes empty files at the paths the modules link, stubs the packages they look up, includes the two modules and fails on a wrong link set. It configures anywhere, on a Mac too:
+
+```bash
+cmake --fresh -S tests/build_tree/standin -B /tmp/build_tree -DCASE=environment -DPROTOS_CMAKE_DIR=$PWD/cmake
+```
+
+| Test | Label | What |
+| --- | --- | --- |
+| `build_tree_image` | `ci` | the image's trees: the vendored yaml-cpp and the fetched Kokkos Kernels are linked, no package is looked up |
+| `build_tree_environment` | `ci` | a module environment's trees: `yaml-cpp::yaml-cpp`, `Kokkos::kokkos` and `OpenMP::OpenMP_CXX` on CATChem's target, `Kokkos::kokkoskernels` on CECE's, neither archive |
+| `build_tree_no_kokkoskernels` | `ci` | no archive and no package: expects `CECE's kokkos-kernels not found:` (the rule's failure case) |
+| `build_tree_no_yaml_cpp` | `ci` | no archive and no package: expects `CATChem's yaml-cpp not found:` (the rule's failure case) |
+
+The two passing cases are judged by the configure's exit status, not by a line of its output: a CMake error that is not fatal lets the configure print its last line and still fail.
+
+### Tests that assumed the image's toolchain
+
+Two things in the tests held only for the image's GCC and ESMF 8.9.1:
+
+- `esmf_version` expected `ESMF_VERSION_STRING=8.9.1`. It now expects the version of the ESMF the build was configured with: `FindESMF` reads major, minor and revision from `esmf.mk` (`ESMF_VERSION`), the executable prints `esmf_version: major.minor.revision=<M>.<m>.<r> string=<ESMF_VERSION_STRING>` from the library it runs against, and the test matches the numbers. In the image that is still 8.9.1; under a module environment it is that environment's ESMF. A configure that cannot read the three numbers stops. `esmf_version_other_fails` is the failure case: the same executable against `0.0.0` must not pass (`WILL_FAIL`).
+- `esmApp` and `grid_probe` were compiled with `-Wall -ffree-line-length-none` whatever the compiler. These are gfortran's options and are now given under gfortran only (`$<COMPILE_LANG_AND_ID:Fortran,GNU>`). The sources have 39 lines over 132 columns, which is why gfortran needs the second; another compiler takes its own default.
+
+### Fix files ahead of time (`--fetch-only`)
+
+The mock-data fixtures download the FV3 fix files (section 8), each into its own `<out>/fix`. Where the tests run without a network (a compute node), the files are fetched beforehand on a node that has one, with the fixture's own arguments plus `--fetch-only`:
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C48 --out data/C48 --fetch-only
+```
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C96 --out data/C96 --fetch-only
+```
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C48 --out data/C48_realistic --profile realistic --grid-factor 10 --fetch-only
+```
+
+```bash
+uv run --no-sync python -m tools.make_mock_data --resolution C96 --out data/C96_realistic --profile realistic --grid-factor 5 --fetch-only
+```
+
+The command validates its arguments and builds the manifest as the full run does, so the directory is the one the fixture will use; then it fetches, validates and stops. Under `--out` it leaves `fix/` and nothing else. The fixture's later run finds the files present and valid and downloads nothing (`0 downloaded, 13 already present`). Exit status 1 when a download or a validation fails, 2 for a usage error, as without the flag. The Python suite's `c48_fixture_dir` (three real C48 files in `data/fixtures/C48`, section 8) has no such command: copy `C48_mosaic.nc`, `C48_grid.tile1.nc` and `C48_grid_spec.tile1.nc` there from `data/C48/fix`.
+
+### The superbuild
+
+Outside the image nothing built CECE and CATChem for the prototypes: the recipe was `RUN` lines in the `Dockerfile`. `superbuild/CMakeLists.txt` is that recipe as a CMake project (no language of its own), with three external projects: `cece` and `catchem` from the submodules, then `protos`, this repository, against the two trees. On a machine with a module environment loaded (compilers in `CC`, `CXX`, `FC`; `ESMFMKFILE`; Kokkos, Kokkos Kernels, ArborX and yaml-cpp findable; `uv` on the `PATH` and `uv sync --frozen` done):
+
+```bash
+cmake -S superbuild -B build
+```
+
+```bash
+cmake --build build --parallel 8
+```
+
+```bash
+ctest --test-dir build/protos --output-on-failure -L ci
+```
+
+| Target | Source | Build tree | Recipe |
+| --- | --- | --- | --- |
+| `cece` | `extern/CECE` | `build/cece/build` | `-DENABLE_ESMF=ON -DCECE_BUILD_TESTING=OFF` |
+| `catchem` | `extern/CATChem` | `build/catchem/build` | `-DCATCHEM_BUILD_NUOPC=ON -DCATCHEM_BUILD_TESTING=OFF -DCATCHEM_ENABLE_KOKKOS=ON -DCATCHEM_BUILD_MUSICA=OFF -DCATCHEM_USE_SYSTEM_YAML_CPP=ON`, generator Unix Makefiles |
+| `protos` | the repository | `build/protos` | `-DCECE_ROOT=build/cece -DCATCHEM_ROOT=build/catchem`; after the other two |
+
+CATChem's recipe is not the image's (Kokkos off, vendored yaml-cpp): it is the build a module environment gives, and the link set follows it (above). Each project is configured exactly as it is standalone, in its own tree; the top-level `CMakeLists.txt` is unchanged and remains the way to build against two trees that already exist (the image).
+
+What reaches the three configures, lowest precedence first:
+
+1. The forwarded variables, when set on the superbuild's own command line: `CMAKE_BUILD_TYPE` (default `RelWithDebInfo`), `CMAKE_{C,CXX,Fortran}_COMPILER`, `CMAKE_{C,CXX,Fortran}_FLAGS`, `CMAKE_PREFIX_PATH`, `Kokkos_ROOT`, `MPIEXEC_EXECUTABLE`, `MPIEXEC_NUMPROC_FLAG`, `MPIEXEC_PREFLAGS` (the list is `PROTOS_SUPERBUILD_FORWARD`). One toolchain for all three; a value may hold spaces and lists. An MPI launcher for the tests goes here: `-DMPIEXEC_EXECUTABLE=$(command -v srun) -DMPIEXEC_NUMPROC_FLAG=-n`.
+2. Each project's recipe.
+3. `PROTOS_CECE_CMAKE_ARGS`, `PROTOS_CATCHEM_CMAKE_ARGS`, `PROTOS_CMAKE_ARGS`: more arguments for one project, semicolon-separated, last on its command line, where the last definition of a name wins (`-DPROTOS_CATCHEM_CMAKE_ARGS=-DCATCHEM_BUILD_MUSICA=ON`). A value that itself holds a semicolon cannot be written here; forward it.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PROTOS_SUPERBUILD_TARGETS` | `cece;catchem;protos` | the targets to declare; fewer where only some sources are present. A dependency that is not declared is expected to exist already. An unknown name stops the configure |
+| `CECE_ROOT`, `CATCHEM_ROOT` | `<build>/cece`, `<build>/catchem` | the models' roots; the trees are `<root>/build`. Never read from the environment |
+| `PROTOS_CECE_SOURCE_DIR`, `PROTOS_CATCHEM_SOURCE_DIR`, `PROTOS_SOURCE_DIR` | `extern/CECE`, `extern/CATChem`, the repository | the three source trees |
+| `PROTOS_CECE_GENERATOR`, `PROTOS_CATCHEM_GENERATOR` | the superbuild's, `Unix Makefiles` | CATChem's two NUOPC targets emit the same `.mod` files, which Ninja rejects (section 6) |
+
+Each configure's output is in `build/logs/<target>-configure.log` (printed when the configure fails); the build output is on the terminal. Every build rebuilds what its sources changed: the external projects are always re-entered and their own build systems decide. Nothing is installed.
+
+`tests/superbuild/standin.cmake` holds the superbuild's mechanics on three stand-in projects without a compiler, which print every variable they may be handed and build by touching a file:
+
+| Test | Label | What |
+| --- | --- | --- |
+| `superbuild_all` | `ci` | the three targets: each model's recipe and none of the other's, the forwarded variables in all three (a flag value with a space, two lists), an extra argument overriding the recipe for its own target only, CATChem's generator, both models built before the prototypes configure, the roots inside the build directory whatever the environment says, the three logs |
+| `superbuild_one_model` | `ci` | `PROTOS_SUPERBUILD_TARGETS=cece` with the other two sources absent |
+| `superbuild_unknown_target` | `ci` | a name that is not a target: expects `superbuild: unknown target 'cecee'` (the rule's failure case) |
+
+### The image on the superbuild
+
+The image's `cece` and `catchem` stages no longer carry the recipe: each configures the superbuild with its one target and the image's paths, and builds it.
+
+```bash
+cmake -S /opt/protos-superbuild -B /tmp/superbuild -DPROTOS_SUPERBUILD_TARGETS=cece -DPROTOS_CECE_SOURCE_DIR=/opt/cece/src -DCECE_ROOT=/opt/cece -DPROTOS_CECE_GENERATOR=Ninja -DKokkos_ROOT=/opt/kokkos "-DPROTOS_CECE_CMAKE_ARGS=-DCECE_MPIEXEC_CONTAINER_FLAGS=ON;-DCMAKE_DISABLE_FIND_PACKAGE_netCDF=ON;-DCMAKE_INSTALL_PREFIX=/opt/cece/install"
+```
+
+```bash
+cmake -S /opt/protos-superbuild -B /tmp/superbuild -DPROTOS_SUPERBUILD_TARGETS=catchem -DPROTOS_CATCHEM_SOURCE_DIR=/opt/catchem/src -DCATCHEM_ROOT=/opt/catchem -DKokkos_ROOT=/opt/kokkos -DPROTOS_CATCHEM_CMAKE_ARGS=-DCMAKE_INSTALL_PREFIX=/opt/catchem/install
+```
+
+What changed for the image, and what did not:
+
+- **CATChem is the module-environment build now**: Kokkos on (the image's one Kokkos, `/opt/kokkos`, which CECE links too), the spack view's yaml-cpp 0.8.0 instead of the vendored copy, MUSICA still off. The stage fails unless the configure log holds `Using system Kokkos` and lacks `yaml-cpp not found on system`. The prototypes' configure then reports `CATChem build tree: /opt/catchem/build (12 archives, ...)` and `CATChem link set: installed yaml-cpp 0.8.0 from <view>/lib/cmake/yaml-cpp; Kokkos ON`: the environment branch of the link set, linked for real for the first time.
+- **CECE's build is the same** (same options, Ninja, Kokkos Kernels fetched by AXIS: `CECE link set: its own Kokkos Kernels`).
+- The trees, the install trees and the two `configure.log` files are where they were (`/opt/cece`, `/opt/catchem`); `cmake --install` still runs in each stage, after the superbuild.
+- **The stamp that wipes a cached tree now holds the recipe** (the superbuild file and the stage's arguments) next to the compilers, `esmf.mk` and Kokkos. A tree reconfigured in place keeps what the old recipe built, and the link sets go by what is in the tree: a CATChem tree switched to the installed yaml-cpp would still hold the vendored archive, and the prototypes would link that. The first build after the change therefore rebuilt both models from scratch (`new toolchain or recipe, clean build tree`). The same holds by hand: wipe a tree before changing its yaml-cpp or Kokkos Kernels provider.
+- `esmApp`'s yaml-cpp, as the test stage reports it: `0 catchem_yaml::, 188 YAML:: defined; shared: 1 libyaml-cpp` (990 and 770 with the vendored copy, section 10). CATChem and CECE now share spack's `libyaml-cpp`; ESMF still embeds its own.
+- An edit to `superbuild/CMakeLists.txt` rebuilds both model stages. The superbuild's third target, `protos`, is not used by the image: CI and `tools/ci.sh` configure the top-level project against the two trees, as before.
+
+### Measured (2026-11-30)
+
+| Run | Where | Result |
+| --- | --- | --- |
+| the four cases by hand, against the modules before the change | this Mac, CMake 4.3.3 | `image` passed; the other three stopped at `CATChem archive not found` (the red half) |
+| the same after the change | this Mac, CMake 4.3.3 | `image` and `environment` exit 0; the two failure cases stop with their messages |
+| the `image` case's two link sets, modules before against after | this Mac | identical, item for item |
+| `tools/ci.sh test ci`, with both changes of this section | cloud builder | 51 of 51 in 277.2 s (46 before, plus the four `build_tree_*` tests and `esmf_version_other_fails`). The configure reports `CATChem link set: vendored yaml-cpp; Kokkos OFF` and `CECE link set: its own Kokkos Kernels`; `esmf_version` prints `major.minor.revision=8.9.1 string=8.9.1 beta snapshot`; `proto_cece_met_catchem` 54.4 s, the 12-PET run 42.0 s, the realistic run 77.6 s; conservation 1.530e-6 at 2021-03-23T02:00, 6-PET against 12-PET totals 1.197e-15: the values of section 19. `esmApp` and `grid_probe` compile under gfortran, which rejects their long lines without its option, so the option still reaches it |
+| `uv run pytest tools/tests --cov`, the pre-commit hooks on the two changed Python files | this Mac, natively | 310 passed (306 and the four `--fetch-only` tests), coverage 100 %; every hook passed |
+| `--fetch-only` on real files without the network: `--fix-url file://$PWD/data/{resolution}/fix/` into an empty directory, then again with an unreachable URL, then from a source that does not exist | this Mac, natively | `13 downloaded, 0 already present`, exit 0, `fix/` alone under `--out`; `0 downloaded, 13 already present`, exit 0; exit 1 with the download error |
+| the three superbuild cases by hand, before `superbuild/` existed | this Mac, CMake 4.3.3 | `all` and `one_model` failed at the configure; `unknown_target` failed its configure without the expected message (the red half) |
+| the same after | this Mac, CMake 4.3.3, Unix Makefiles | `all` and `one_model` exit 0 without a CMake error or warning; `unknown_target` stops with its message |
+| `cmake --fresh -S superbuild -B <scratch>` on the real sources, configure only | this Mac | the three targets declared (`extern/CECE -> <scratch>/cece/build`, ...), `CMAKE_BUILD_TYPE=RelWithDebInfo`; nothing built |
+| `tools/ci.sh test ci`, the image built through the superbuild (both model trees wiped by the new stamp and rebuilt) | cloud builder | 51 of 54 in 279.0 s. Every test that was there before passed against the Kokkos-on CATChem: `proto_cece_met_catchem` 54.1 s and 875 MB per PET at the end (54.4 s before), the 12-PET run 41.2 s and 661 MB, the realistic run 76.0 s and 931 MB; conservation 1.530e-6, 1.513e-5 and 1.791e-3, the 6-PET against 12-PET totals 1.197e-15, all as before; CECE's cap still reports `Kokkos OpenMP threads from the ESMF VM: 1 PE(s) on this PET`, and CATChem takes the Kokkos CECE initialized. The three that failed were the `superbuild_*` tests themselves, at their first line: `standin.cmake` used `IN_LIST` without `cmake_minimum_required`, and a script has no policies set under the image's CMake 3.28.3 (CMake 4.x no longer has the old behaviour, so the Mac did not show it) |
+| the three `superbuild_*` cases after adding `cmake_minimum_required` to the script | this Mac, in the existing `ufs-chem-coupling-protos:dev` image under emulation, CMake 3.28.3 | `all` and `one_model` exit 0, `unknown_target` stops with its message |
+| `tools/ci.sh test 'ci\|c96' -R 'superbuild_\|c96'`: the three fixed tests and the `c96` label in one run | cloud builder | 10 of 10 in 408.8 s: the three `superbuild_*` tests; `proto_met_catchem_c96` (12 PETs) 86.9 s, `proto_cece_met_c96` 47.1 s, `proto_cece_met_c96_np24` 27.7 s, `proto_cece_met_catchem_c96` 235.8 s and 2.28 GB per PET at the end (240.4 s and 2.27 GB with the Kokkos-off CATChem, section 18); no `ERROR` line in its PET 0 log; `esmApp`: `0 catchem_yaml::, 188 YAML:: defined; shared: 1 libyaml-cpp` |
+| the whole superbuild and `pytest` plus `ctest -L '^(ci\|c96)$'`, by ufs-chem-assay (`813fd43`; its `ufs-chem-coupling-protos` application, one run on a fresh root) | **Gaea C7**: Intel oneAPI 2025.3.1 (`icx`, `icpx`, `ifx`), cray-mpich 9.2.0, spack-stack 2.2.0 with ESMF 9.0.0b17, Kokkos and Kokkos Kernels 5.1.1, ArborX 2.1, yaml-cpp 0.8.0, CMake 3.31.11; build and tests on compute nodes | **Build:** the three targets in one build directory, configured and built in two `srun` steps of 8 cores, about two minutes in all. CECE reports Kokkos, yaml-cpp, ESMF (`9.0.0 beta snapshot`), mdspan and netCDF as `system` and ArborX `found via find_package`; CATChem `Using system Kokkos 5.1.1`; the prototypes `ESMF linked shared`, `CATChem link set: installed yaml-cpp 0.8.0 ...; Kokkos ON` with 12 archives, `CECE link set: installed Kokkos Kernels 5.1.1`. `ifx` compiles `esmApp` and `grid_probe` without an option for their long lines. **Source:** `--fetch-only` against the EMC server, four times, 13 files each. **Tests**, one 24-task job without a network: `pytest` 310 passed, coverage 100 %, Python 3.14.10; `ctest` 61 of 61 in 414.1 s (54 `ci`, 7 `c96`), every MPI run an `srun` step. `esmf_version` prints `major.minor.revision=9.0.0 string=9.0.0 beta snapshot`. `proto_cece_met_catchem` 36.1 s, the 12-PET run 24.6 s, the realistic run 59.4 s, `proto_cece_met_catchem_c96` 152.6 s, `proto_cece_met_c96_np24` 7.4 s. Every registered tolerance holds unchanged: the analytic conservation checks at 2e-6, the 6-PET against 12-PET totals at 1e-12, the realistic ones at their measured 1.513e-5 and 1.791e-3; the memory ceilings hold (`log_cece_met_catchem`, 28 checks). The job's peak resident memory was 5.7 GB |
+
+### Not run
+
+- The `wm`, `probe` and `profile` labels against the Kokkos-on CATChem, in the image or on Gaea C7.
+- All 54 `ci` tests in one run in the image after the script fix (they ran together on Gaea C7; in the image the 51 others passed in the run before it and nothing they use changed since).
+- The analytic conservation maxima and the memory per PET on Gaea C7 as numbers: the tests that bound them passed, but ctest keeps only the first kilobyte of a passing test's output, and the PET logs stayed on the machine.
+- Whether ESMF 9.0.0b17 exports a yaml-cpp of its own beside the environment's, which CECE and CATChem now both link (`nm -DC --defined-only $(dirname $ESMFMKFILE)/libesmf.so | grep -c ' YAML::'`). Nothing in the tests shows a clash.

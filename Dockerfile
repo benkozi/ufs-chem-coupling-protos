@@ -1,8 +1,10 @@
 # syntax=docker/dockerfile:1
 # One image for everything: the spack base (ESMF 8.9.1, OpenMPI, netCDF, yaml-cpp), the Python tooling,
 # a shared Kokkos, ESMF-enabled CECE and CATChem built from the submodules, and the prototype sources.
-# Stages form a DAG: python, kokkos, cece and catchem all derive from base and only final depends on all
-# of them, so a change to one piece rebuilds that piece alone. CI and tools/ci.sh bind-mount the live
+# Stages form a DAG: python, kokkos, cece and catchem all derive from base (the two models take the shared
+# Kokkos from the kokkos stage) and only final depends on all of them, so a change to one piece rebuilds
+# that piece alone. The two models are built by the superbuild (superbuild/CMakeLists.txt), one target per
+# stage: an edit to it is an edit to their recipe and rebuilds both. CI and tools/ci.sh bind-mount the live
 # checkout at /repo and run there; /opt/protos/src is a convenience copy.
 #
 #   BUILDX_BUILDER=cloud-bkrlps-cece-builder docker compose build
@@ -92,7 +94,8 @@ RUN mkdir -p /opt/kokkos-tools/lib \
        fi
 
 # ---------------------------------------------------------------------------------------------------
-# CECE (ENABLE_ESMF=ON): cece_nuopc_cap (static) and cece_nuopc_app. The test suite stays off (GTest and
+# CECE through the superbuild's `cece` target (superbuild/CMakeLists.txt holds the recipe; runbook section
+# 20): cece_nuopc_cap (static) and cece_nuopc_app, ENABLE_ESMF=ON. The test suite stays off (GTest and
 # RapidCheck are not in the base image; the submodule's own CI runs it). The build tree is kept: CECE
 # exports no CMake package, so the prototype driver links the cap and its .mod files from the tree.
 # configure.log keeps the "CECE dependency" summary (Kokkos, yaml-cpp, ESMF, netCDF provenance).
@@ -104,60 +107,63 @@ RUN mkdir -p /opt/kokkos-tools/lib \
 # Incremental: the build tree lives in a BuildKit cache mount at its final path, so a source edit recompiles
 # the changed files only (COPY keeps the context's mtimes; Ninja compares them). The tree is copied out of
 # the mount and moved back in a second step, because a mount's contents never reach the image; the paths,
-# rpaths and .mod files stay /opt/cece/build. A toolchain stamp (compilers, esmf.mk, Kokkos) wipes the
-# cached tree when the base image or Kokkos changes. sharing=locked serializes builds of the same tree.
+# rpaths and .mod files stay /opt/cece/build. A stamp (compilers, esmf.mk, Kokkos, the superbuild and the
+# arguments below) wipes the cached tree when the base image, Kokkos or the recipe changes: a tree
+# reconfigured in place keeps what the old recipe built (a vendored archive, a fetched package), and the
+# prototypes' link sets go by what is in the tree. sharing=locked serializes builds of the same tree.
 # Hosted CI starts with an empty mount and builds from scratch, as before.
 FROM base AS cece
 COPY --from=kokkos /opt/kokkos /opt/kokkos
 COPY extern/CECE /opt/cece/src
+COPY superbuild /opt/protos-superbuild
 RUN --mount=type=cache,id=protos-cece-build,target=/opt/cece/build,sharing=locked \
-    stamp="$(g++ --version | head -1; gfortran --version | head -1; md5sum "${ESMFMKFILE}"; \
-             md5sum /opt/kokkos/lib/cmake/Kokkos/KokkosConfigVersion.cmake)" \
+    args='-DPROTOS_SUPERBUILD_TARGETS=cece -DPROTOS_CECE_SOURCE_DIR=/opt/cece/src -DCECE_ROOT=/opt/cece -DPROTOS_CECE_GENERATOR=Ninja -DKokkos_ROOT=/opt/kokkos -DPROTOS_CECE_CMAKE_ARGS=-DCECE_MPIEXEC_CONTAINER_FLAGS=ON;-DCMAKE_DISABLE_FIND_PACKAGE_netCDF=ON;-DCMAKE_INSTALL_PREFIX=/opt/cece/install' \
+    && stamp="$(g++ --version | head -1; gfortran --version | head -1; md5sum "${ESMFMKFILE}"; \
+             md5sum /opt/kokkos/lib/cmake/Kokkos/KokkosConfigVersion.cmake; \
+             md5sum /opt/protos-superbuild/CMakeLists.txt; echo "${args}")" \
     && if [ "$(cat /opt/cece/build/.toolchain 2>/dev/null)" != "${stamp}" ]; then \
-         echo "cece: new toolchain, clean build tree"; find /opt/cece/build -mindepth 1 -delete; \
+         echo "cece: new toolchain or recipe, clean build tree"; find /opt/cece/build -mindepth 1 -delete; \
        fi \
     && echo "${stamp}" > /opt/cece/build/.toolchain \
-    && cmake -S /opt/cece/src -B /opt/cece/build -G Ninja \
-      -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-      -DENABLE_ESMF=ON \
-      -DCECE_BUILD_TESTING=OFF \
-      -DCECE_MPIEXEC_CONTAINER_FLAGS=ON \
-      -DKokkos_ROOT=/opt/kokkos \
-      -DCMAKE_DISABLE_FIND_PACKAGE_netCDF=ON \
-      -DCMAKE_INSTALL_PREFIX=/opt/cece/install \
-      2>&1 | tee /opt/cece/configure.log \
-    && cmake --build /opt/cece/build -j"$(nproc)" \
+    && cmake -S /opt/protos-superbuild -B /tmp/superbuild ${args} \
+    && cmake --build /tmp/superbuild -j"$(nproc)" \
+    && cp /tmp/superbuild/logs/cece-configure.log /opt/cece/configure.log \
+    && grep "CECE dependency" /opt/cece/configure.log \
     && cmake --install /opt/cece/build \
+    && rm -rf /tmp/superbuild \
     && cp -a /opt/cece/build /opt/cece/build.out
 RUN rm -rf /opt/cece/build && mv /opt/cece/build.out /opt/cece/build
 
 # ---------------------------------------------------------------------------------------------------
-# CATChem (CATCHEM_BUILD_NUOPC=ON): the self-contained cc_nuopc archive plus NUOPC_CATChem_cap. Kokkos
-# and MUSICA stay off (the NUOPC cap does not need them; /opt/kokkos is there when a later task flips
-# Kokkos on). In NUOPC builds CATChem uses its vendored, symbol-isolated yaml-cpp by design.
-# Makefiles, not Ninja: NUOPC_CATChem_cap and cc_nuopc compile the same sources and both emit their
-# .mod files into build/include, which Ninja rejects as duplicate outputs (make tolerates it).
-# Incremental the same way as CECE (cache mount at /opt/catchem/build, toolchain stamp, copy out and move
-# back); make compares mtimes, and CMake's Fortran dependency scanning recompiles the modules that use a
-# changed one.
+# CATChem through the superbuild's `catchem` target, its recipe there: the self-contained cc_nuopc archive
+# plus NUOPC_CATChem_cap (CATCHEM_BUILD_NUOPC=ON), Kokkos on against the image's one Kokkos (/opt/kokkos,
+# the one CECE links), MUSICA off, and the spack view's yaml-cpp instead of the vendored copy
+# (CATCHEM_USE_SYSTEM_YAML_CPP=ON): the build a module environment gives, so the image tests what an HPC
+# build links. The superbuild keeps CATChem on Makefiles, not Ninja: NUOPC_CATChem_cap and cc_nuopc compile
+# the same sources and both emit their .mod files into build/include, which Ninja rejects as duplicate
+# outputs (make tolerates it).
+# Incremental the same way as CECE (cache mount at /opt/catchem/build, stamp, copy out and move back); make
+# compares mtimes, and CMake's Fortran dependency scanning recompiles the modules that use a changed one.
 FROM base AS catchem
+COPY --from=kokkos /opt/kokkos /opt/kokkos
 COPY extern/CATChem /opt/catchem/src
+COPY superbuild /opt/protos-superbuild
 RUN --mount=type=cache,id=protos-catchem-build,target=/opt/catchem/build,sharing=locked \
-    stamp="$(g++ --version | head -1; gfortran --version | head -1; md5sum "${ESMFMKFILE}")" \
+    args='-DPROTOS_SUPERBUILD_TARGETS=catchem -DPROTOS_CATCHEM_SOURCE_DIR=/opt/catchem/src -DCATCHEM_ROOT=/opt/catchem -DKokkos_ROOT=/opt/kokkos -DPROTOS_CATCHEM_CMAKE_ARGS=-DCMAKE_INSTALL_PREFIX=/opt/catchem/install' \
+    && stamp="$(g++ --version | head -1; gfortran --version | head -1; md5sum "${ESMFMKFILE}"; \
+             md5sum /opt/kokkos/lib/cmake/Kokkos/KokkosConfigVersion.cmake; \
+             md5sum /opt/protos-superbuild/CMakeLists.txt; echo "${args}")" \
     && if [ "$(cat /opt/catchem/build/.toolchain 2>/dev/null)" != "${stamp}" ]; then \
-         echo "catchem: new toolchain, clean build tree"; find /opt/catchem/build -mindepth 1 -delete; \
+         echo "catchem: new toolchain or recipe, clean build tree"; find /opt/catchem/build -mindepth 1 -delete; \
        fi \
     && echo "${stamp}" > /opt/catchem/build/.toolchain \
-    && cmake -S /opt/catchem/src -B /opt/catchem/build -G "Unix Makefiles" \
-      -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-      -DCATCHEM_BUILD_NUOPC=ON \
-      -DCATCHEM_BUILD_TESTING=OFF \
-      -DCATCHEM_ENABLE_KOKKOS=OFF \
-      -DCATCHEM_BUILD_MUSICA=OFF \
-      -DCMAKE_INSTALL_PREFIX=/opt/catchem/install \
-      2>&1 | tee /opt/catchem/configure.log \
-    && cmake --build /opt/catchem/build -j"$(nproc)" \
+    && cmake -S /opt/protos-superbuild -B /tmp/superbuild ${args} \
+    && cmake --build /tmp/superbuild -j"$(nproc)" \
+    && cp /tmp/superbuild/logs/catchem-configure.log /opt/catchem/configure.log \
+    && grep "Using system Kokkos" /opt/catchem/configure.log \
+    && ! grep "yaml-cpp not found on system" /opt/catchem/configure.log \
     && cmake --install /opt/catchem/build \
+    && rm -rf /tmp/superbuild \
     && cp -a /opt/catchem/build /opt/catchem/build.out
 RUN rm -rf /opt/catchem/build && mv /opt/catchem/build.out /opt/catchem/build
 

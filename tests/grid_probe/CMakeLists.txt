@@ -7,7 +7,8 @@
 add_executable(grid_probe grid_probe.F90)
 target_link_libraries(grid_probe PRIVATE esmf MPI::MPI_Fortran MPI::MPI_CXX)
 set_target_properties(grid_probe PROPERTIES LINKER_LANGUAGE Fortran Fortran_MODULE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/mod)
-target_compile_options(grid_probe PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-Wall;-ffree-line-length-none>)
+# gfortran's options under gfortran only, as for esmApp (protos/met_catchem/CMakeLists.txt).
+target_compile_options(grid_probe PRIVATE $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-Wall;-ffree-line-length-none>)
 
 # PET count and the per-tile decomposition (DEs along i, along j): 1 x 1, 1 x 2 and 2 x 2 DEs per tile.
 foreach(LAYOUT IN ITEMS "6;1;1" "12;1;2" "24;2;2")

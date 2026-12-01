@@ -8,8 +8,10 @@ defaults file (`--profile analytic`: `tools/defaults/manifest.yaml`, six categor
 `--profile realistic`: `tools/defaults/manifest_realistic.yaml`, CATChem's production categories at their real
 relative paths under <out>/ExtData plus the volcanic tables and the synthetic GOCART optics tables of
 `tools/optics.py` under <out>/ExtData/monochromatic), or from --defaults / PROTOS_DEFAULTS, with the clock and
-grid options overriding it; `--grid-factor N` coarsens every grid N times for CI-sized output. Exit
-status 0 on success, 1 when the fetch or the generation fails (logged), 2 for a usage error.
+grid options overriding it; `--grid-factor N` coarsens every grid N times for CI-sized output. With
+`--fetch-only` the command stops after the fix files: the one step that needs the network, run ahead of time
+with the arguments of the later run where that run has none (a compute node). Exit status 0 on success, 1
+when the fetch or the generation fails (logged), 2 for a usage error.
 """
 
 from __future__ import annotations
@@ -116,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"fix-file directory URL template with {{resolution}} (default: {settings.fix_url}, or $PROTOS_FIX_URL)",
     )
     parser.add_argument(
+        "--fetch-only",
+        action="store_true",
+        help="fetch and validate the fix files under <out> and stop: nothing is generated and no manifest is written; a later run with the same arguments finds them and needs no network",
+    )
+    parser.add_argument(
         "--log-level",
         default=None,
         choices=get_args(LogLevel),
@@ -163,6 +170,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         sizes = fixfiles.fetch(
             manifest.fix, manifest.resolution, manifest.n, manifest.earth_radius_m
         )
+        if args.fetch_only:
+            logger.info(
+                "%d fix files present and valid in %s; nothing else written (--fetch-only)",
+                len(sizes),
+                manifest.fix.directory,
+            )
+            return 0
         manifest = manifest.model_copy(
             update={"fix": manifest.fix.model_copy(update={"sizes": sizes})}
         )

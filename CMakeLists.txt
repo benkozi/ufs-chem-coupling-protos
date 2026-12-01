@@ -41,9 +41,10 @@ else()
   message(WARNING "no libesmf.so next to ${ESMFMKFILE}: the executables link the static ESMF, and one that also loads CECE's shared libraries carries ESMF twice")
 endif()
 
-# CATChem (cc_nuopc and its archive closure) from the image's build tree; defines CATChem::cc_nuopc.
+# CATChem (cc_nuopc and its archive closure) from its build tree, the image's or a module environment's;
+# defines CATChem::cc_nuopc.
 include(catchem_build_tree)
-# CECE (the NUOPC cap, the core and HELM) from the image's build tree; defines CECE::cece_nuopc_cap.
+# CECE (the NUOPC cap, the core and HELM) from its build tree, likewise; defines CECE::cece_nuopc_cap.
 include(cece_build_tree)
 
 # The manifest clock the prototypes render into their configs (tools/defaults/manifest.yaml is the single
@@ -56,6 +57,8 @@ endif()
 message(STATUS "manifest coupling step: ${STEP_SECONDS} s")
 
 add_subdirectory(tests/smoke)
+add_subdirectory(tests/build_tree)
+add_subdirectory(tests/superbuild)
 add_subdirectory(tests/mockdata)
 add_subdirectory(tests/grid_probe)
 add_subdirectory(tests/genconfigs)
