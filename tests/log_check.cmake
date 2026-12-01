@@ -10,7 +10,9 @@
 #   grow <regex>           the regex has one capture group holding a number; on PET 0's log the last
 #                          captured value must exceed the first (a quantity growing over the run)
 #   below <limit> <regex>  the regex has one capture group holding an integer; it matches at least once
-#                          across the logs and every captured value is at most <limit> (a ceiling)
+#                          across the logs and every captured value is at most <limit> (a ceiling). The
+#                          largest value is printed whether the check passes or fails, so every run
+#                          leaves its number in the test's output, not only the ones over the limit
 # The first failing directive ends the test with its line in the message.
 
 if(NOT RUN_DIR OR NOT SPEC)
@@ -93,12 +95,18 @@ foreach(_line IN LISTS _directives)
     if(NOT _found)
       message(FATAL_ERROR "log_check: no value matched: ${_line}")
     endif()
+    set(_largest -1)
     foreach(_match IN LISTS _found)
       string(REGEX REPLACE "${_regex}" "\\1" _value "${_match}")
-      if(_value GREATER _limit)
-        message(FATAL_ERROR "log_check: value ${_value} exceeds ${_limit}: ${_line}")
+      if(_value GREATER _largest)
+        set(_largest ${_value})
       endif()
     endforeach()
+    list(LENGTH _found _n)
+    if(_largest GREATER _limit)
+      message(FATAL_ERROR "log_check: value ${_largest} exceeds ${_limit}: ${_line}")
+    endif()
+    message(STATUS "log_check: below ${_limit}: largest value ${_largest} in ${_n} match(es)")
   elseif(_line MATCHES "^(#|$)")
     continue()
   else()

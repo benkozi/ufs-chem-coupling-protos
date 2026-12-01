@@ -1473,6 +1473,67 @@ What changed for the image, and what did not:
 | `tools/ci.sh test 'ci\|c96' -R 'superbuild_\|c96'`: the three fixed tests and the `c96` label in one run | cloud builder | 10 of 10 in 408.8 s: the three `superbuild_*` tests; `proto_met_catchem_c96` (12 PETs) 86.9 s, `proto_cece_met_c96` 47.1 s, `proto_cece_met_c96_np24` 27.7 s, `proto_cece_met_catchem_c96` 235.8 s and 2.28 GB per PET at the end (240.4 s and 2.27 GB with the Kokkos-off CATChem, section 18); no `ERROR` line in its PET 0 log; `esmApp`: `0 catchem_yaml::, 188 YAML:: defined; shared: 1 libyaml-cpp` |
 | the whole superbuild and `pytest` plus `ctest -L '^(ci\|c96)$'`, by ufs-chem-assay (`813fd43`; its `ufs-chem-coupling-protos` application, one run on a fresh root) | **Gaea C7**: Intel oneAPI 2025.3.1 (`icx`, `icpx`, `ifx`), cray-mpich 9.2.0, spack-stack 2.2.0 with ESMF 9.0.0b17, Kokkos and Kokkos Kernels 5.1.1, ArborX 2.1, yaml-cpp 0.8.0, CMake 3.31.11; build and tests on compute nodes | **Build:** the three targets in one build directory, configured and built in two `srun` steps of 8 cores, about two minutes in all. CECE reports Kokkos, yaml-cpp, ESMF (`9.0.0 beta snapshot`), mdspan and netCDF as `system` and ArborX `found via find_package`; CATChem `Using system Kokkos 5.1.1`; the prototypes `ESMF linked shared`, `CATChem link set: installed yaml-cpp 0.8.0 ...; Kokkos ON` with 12 archives, `CECE link set: installed Kokkos Kernels 5.1.1`. `ifx` compiles `esmApp` and `grid_probe` without an option for their long lines. **Source:** `--fetch-only` against the EMC server, four times, 13 files each. **Tests**, one 24-task job without a network: `pytest` 310 passed, coverage 100 %, Python 3.14.10; `ctest` 61 of 61 in 414.1 s (54 `ci`, 7 `c96`), every MPI run an `srun` step. `esmf_version` prints `major.minor.revision=9.0.0 string=9.0.0 beta snapshot`. `proto_cece_met_catchem` 36.1 s, the 12-PET run 24.6 s, the realistic run 59.4 s, `proto_cece_met_catchem_c96` 152.6 s, `proto_cece_met_c96_np24` 7.4 s. Every registered tolerance holds unchanged: the analytic conservation checks at 2e-6, the 6-PET against 12-PET totals at 1e-12, the realistic ones at their measured 1.513e-5 and 1.791e-3; the memory ceilings hold (`log_cece_met_catchem`, 28 checks). The job's peak resident memory was 5.7 GB |
 
+### The memory ceiling on Gaea C7: two failures in six runs, and a headroom (2026-12-01)
+
+`log_cece_met_catchem` failed once on Gaea C7: `log_check: value 1639284 exceeds 1200000` for `memory per PET max ... phys ... (at end)` of `proto_cece_met_catchem` (C48, 6 PETs), 1.64 GB where the ceiling is 1.2 GB and the image measures 875 MB. It is the only failure of the run (370 of 371); `log_cece_met_catchem_realistic`, whose run has the same ceiling, passed in the same job on the same node.
+
+| Run | Commit | `log_cece_met_catchem` | `proto_cece_met_catchem` |
+| --- | --- | --- | --- |
+| 2026-11-30, the application alone | `813fd43` | passed | 36.1 s |
+| 2026-11-30, the daily run | `036db09` | passed | 36.0 s |
+| 2026-12-01, a fresh root after the merge | `08eb315` | failed, 1.64 GB | 35.7 s |
+
+The three commits have the same tree apart from this runbook (`git diff 036db09 08eb315` is empty), the submodule pins are the same, the run times agree to a second, and Slurm's peak for the whole job is the same 5.67 GB each time. So the code did not change; the number did. The number is `ESMF_VMGetMemInfo`'s current resident memory, the largest over the PETs, read once at the end of the run (`protos/met_catchem/esmApp.F90`).
+
+**What the failed run's own logs and Slurm's accounting show** (read on Gaea C7, 2026-12-01):
+
+| | PET 0 | PETs 1 to 5 |
+| --- | --- | --- |
+| after init | 374 MB resident, 648 MB virtual | 374 to 378 MB, 666 to 691 MB |
+| at end | **1639 MB resident, 8.44 GB virtual** | 826 to 837 MB, 7.60 to 7.67 GB |
+
+- **It is PET 0 alone.** At the end PET 0 holds about 0.8 GB more than the other five, in virtual memory (+789 MB) and in resident memory (+806 MB) alike. After initialization the six are the same. In the image's run PET 0 is not an outlier (870 MB resident, 1.55 GB virtual, as the others).
+- **It is real memory, not the way it is measured.** Slurm's peak for that run's step is 1645 MB, and 861 and 864 MB in the two runs that passed. `ESMF_VMGetMemInfo` and Slurm agree.
+- **Nothing else moved.** Every other step of the three jobs has the same peak within one percent, the realistic run (1.02 GB) and the 12-PET run (0.59 GB) on the failing job's node included.
+- **The node differs:** the two passes were on `c7n1207`, the failure on `c7n1208`. Two and one runs cannot tell a node from chance.
+- **Huge pages do not explain it**, which was my first guess. The nodes have transparent huge pages on (`enabled: [always]`, `defrag: [madvise]`), and that can make a sparse reservation resident; but it cannot add virtual memory, and here the virtual size grew by the same 0.8 GB. CECE's AMIO pools are also small here (two 4 MiB buffers per data file) and the same on every PET.
+
+**Three more samples of that one run** (the same day, on the same root, the old PET logs removed before each; jobs `269257256`, `269257264`, `269257267`, all on `c7n1207`): passed, passed, failed. In the passing one whose lines were read, PET 0 is like the others at the end (836 MB resident, 7.63 GB virtual; PETs 1 to 5 825 to 839 MB). In the failing one PET 0 has 1646 MB resident and 8.44 GB virtual and PETs 1 to 5 825 to 835 MB: +814 MB resident and +795 MB virtual over the others, against +806 and +789 MB in the first failure. So:
+
+- **Two failures in six runs on Gaea C7**, and the second on the node where it had passed three times: it does not follow the node.
+- **The same allocation both times**, within one percent, and absent altogether when the run passes (PET 0's virtual size is then the others'). It is not something reserved always and touched sometimes.
+- For scale, the only inputs of that order in the analytic set are the three GMI oxidant fields (12 records x 127 levels x 90 x 144: 158 MB each as doubles, 474 MB together). That is a size, not a finding about who allocates what.
+
+So in two runs of six, rank 0 allocated about 0.8 GB that the other ranks did not and still held it at the end. The same size each time and a pass or a failure from identical inputs on the same node point at something that depends on timing. What allocates it is not known: nothing in the driver is specific to PET 0 beyond printing. The candidates are in the layers below (MPI buffering on rank 0, an ESMF or model step that gathers on the root), and they need the per-PET lines of more runs, passing ones included, to narrow down.
+
+**To collect a sample** (about two minutes each; through ufs-chem-assay, on the root that has the build). ESMF appends to PET logs that are already in a run directory, and `below` reads every matching line, so the old logs must go first or the stale 1.64 GB line fails the check again whatever the new run does:
+
+```bash
+rm -f build/protos/protos/cece_met_catchem/run_C48_np6/PET*.ESMF_LogFile
+```
+
+```bash
+ops/assay run --config-file config/c7.local.yaml --application ufs-chem-coupling-protos --stage test --watch --override 'applications:ufs-chem-coupling-protos:tests:filter=^(proto_cece_met_catchem|log_cece_met_catchem)$'
+```
+
+```bash
+grep -h "memory of this PET" build/protos/protos/cece_met_catchem/run_C48_np6/PET*.ESMF_LogFile | grep "at end" | cut -c38-
+```
+
+The first and third run in the prototypes' checkout under the root, the second in the harness checkout. With the change above, the check's own output also carries the largest value.
+
+**What was done about it: a headroom, set by the machine.** The ceilings registered in `protos/cece_met_catchem/CMakeLists.txt` are still the image's (1.2 GB for the two C48 runs, 1.7 GB for the weather-model set), and in the image they are what is checked. `PROTOS_MEMORY_CEILING_HEADROOM_KB` (`cmake/memory_ceiling.cmake`; a whole number of KB, 0 by default) is added to each of them at configure time, and the configure prints it (`memory ceiling headroom: <KB> KB`). Gaea C7 sets 800000, which makes the C48 ceilings 2.0 GB: above the 1.65 GB of the two failures, below the 2.35 GB per PET the check exists to catch (CECE's pools before the generator sized them). Through the superbuild the variable is one of the prototypes' own arguments:
+
+```bash
+cmake -S superbuild -B build -DPROTOS_CMAKE_ARGS=-DPROTOS_MEMORY_CEILING_HEADROOM_KB=800000
+```
+
+ufs-chem-assay's `config/gaea-c7.yaml` carries that argument. It is an allowance for something not understood, not a new measurement of what the run needs: on four of the six runs the ceiling of the image would have held on C7 too. When the 0.8 GB is explained, the headroom goes.
+
+The headroom's tests are `memory_ceiling_default`, `memory_ceiling_headroom` and `memory_ceiling_not_a_number` (`ci`; `tests/memory_ceiling`: configures of a stand-in project without a compiler, the last one the refusal of `0.8GB`). Run on 2026-12-01 in the local `ufs-chem-coupling-protos:dev` image (CMake 3.28.3, amd64 emulated on an arm64 Mac): the top-level project configures with a headroom of 0 and of 800000, the three specs carry `below 1200000`, `1200000`, `1700000` and then `2000000`, `2000000`, `2500000`, and the three tests pass with `log_check_below_fails` and `log_check_below_reports`. With a headroom of 0 every generated spec is byte for byte what it was before the change (compared on the Mac, CMake 4.3). Not run with it: the prototype runs themselves, in the image or on Gaea C7.
+
+A second thing this turned up: because ESMF appends to existing PET logs (`esmApp` does not pass `logappendflag`), any rerun of the tests in a build tree that already ran them reads the old lines too. The image and a fresh root never do that; a test-stage rerun on an existing root does. Not changed here.
+
 ### Not run
 
 - The `wm`, `probe` and `profile` labels against the Kokkos-on CATChem, in the image or on Gaea C7.

@@ -7,6 +7,17 @@ find_program(UV_EXECUTABLE uv REQUIRED)
 
 set(_log_check ${PROJECT_SOURCE_DIR}/tests/log_check.cmake)
 
+# A run's memory ceiling, appended to its spec as log_check's `below` on the driver's end-of-run line of every
+# PET. <ceiling KB> is the image's; cmake/memory_ceiling.cmake adds PROTOS_MEMORY_CEILING_HEADROOM_KB to it
+# (0 unless a build sets it: Gaea C7 does, runbook section 20).
+function(memory_ceiling_directive spec ceiling_kb driver)
+  protos_memory_ceiling(_ceiling ${ceiling_kb})
+  file(
+    APPEND ${spec}
+    "below ${_ceiling} ${driver}: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \\(at end\\)\n"
+  )
+endfunction()
+
 # A prototype run: <ranks> PETs on the generated <res> set in its own run directory; <steps> is the pass
 # criterion printed by esmApp.
 function(cece_met_catchem_run name res ranks steps fixtures label timeout)
@@ -77,9 +88,9 @@ require MET: run phase phase1 \(exports filled\) first entered at 2021-03-22T06:
 require MET: run phase phase2 \(tracers taken, hosted imports totalled\) first entered at 2021-03-22T06:00:00
 forbid MET: no default run phase
 require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
-below 1200000 cece_met_catchem: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \(at end\)
 ]=]
 )
+memory_ceiling_directive(${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_catchem.spec 1200000 cece_met_catchem)
 add_test(
   NAME log_cece_met_catchem
   COMMAND ${CMAKE_COMMAND} -DRUN_DIR=${_run_c48} -DSPEC=${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_catchem.spec -P ${_log_check}
@@ -107,6 +118,30 @@ add_test(
 set_tests_properties(
   log_check_below_fails
   PROPERTIES LABELS ci PASS_REGULAR_EXPRESSION "value 2348368 exceeds 1200000" TIMEOUT 60
+)
+
+# The passing case of `below` says what it measured: the largest value over every PET's line. A run under the
+# ceiling then leaves its number in the test's output, so a ceiling that fails on one machine and one day
+# (Gaea C7, 2026-12-01: 1.64 GB where two runs of the same commit had passed) has earlier runs to be read against.
+set(_under_dir ${CMAKE_CURRENT_BINARY_DIR}/log_check_below_reports)
+file(
+  WRITE ${_under_dir}/PET0.ESMF_LogFile
+  "20261201 180000.000 INFO PET0 cece_met_catchem: memory per PET max virt 1244420 KB phys 661488 KB (at end)\n"
+)
+file(
+  WRITE ${_under_dir}/PET1.ESMF_LogFile
+  "20261201 180000.000 INFO PET1 cece_met_catchem: memory per PET max virt 1556916 KB phys 875376 KB (at end)\n"
+)
+add_test(
+  NAME log_check_below_reports
+  COMMAND ${CMAKE_COMMAND} -DRUN_DIR=${_under_dir} -DSPEC=${_over_dir}/below.spec -P ${_log_check}
+)
+set_tests_properties(
+  log_check_below_reports
+  PROPERTIES
+    LABELS ci
+    PASS_REGULAR_EXPRESSION "log_check: below 1200000: largest value 875376 in 2 match"
+    TIMEOUT 60
 )
 
 # The `forbid` failure case: a log with an emission-open line must fail the directive log_cece_met_catchem uses.
@@ -396,9 +431,9 @@ require MET: run phase phase1 \(exports filled\) first entered at 2021-03-22T06:
 require MET: run phase phase2 \(tracers taken, hosted imports totalled\) first entered at 2021-03-22T06:00:00
 forbid MET: no default run phase
 require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
-below 1200000 cece_met_catchem: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \(at end\)
 ]=]
   )
+  memory_ceiling_directive(${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_catchem_realistic.spec 1200000 cece_met_catchem)
   add_test(
     NAME log_cece_met_catchem_realistic
     COMMAND
@@ -639,9 +674,9 @@ require MET: run phase phase1 \(exports filled\) first entered at 2021-03-22T06:
 require MET: run phase phase2 \(tracers taken, hosted imports totalled\) first entered at 2021-03-22T06:00:00
 forbid MET: no default run phase
 require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
-below 1700000 wm_catchem_cece_control: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \(at end\)
 ]=]
   )
+  memory_ceiling_directive(${CMAKE_CURRENT_BINARY_DIR}/log_wm_${_wm_set}.spec 1700000 wm_catchem_cece_control)
   add_test(
     NAME log_wm_${_wm_set}
     COMMAND

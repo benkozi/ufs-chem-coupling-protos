@@ -56,9 +56,15 @@ if(NOT STEP_SECONDS MATCHES "^[0-9]+$")
 endif()
 message(STATUS "manifest coupling step: ${STEP_SECONDS} s")
 
+# The memory-per-PET ceilings' headroom (PROTOS_MEMORY_CEILING_HEADROOM_KB, 0 in the image): defines
+# protos_memory_ceiling() for the prototypes' log checks.
+include(memory_ceiling)
+message(STATUS "memory ceiling headroom: ${PROTOS_MEMORY_CEILING_HEADROOM_KB} KB")
+
 add_subdirectory(tests/smoke)
 add_subdirectory(tests/build_tree)
 add_subdirectory(tests/superbuild)
+add_subdirectory(tests/memory_ceiling)
 add_subdirectory(tests/mockdata)
 add_subdirectory(tests/grid_probe)
 add_subdirectory(tests/genconfigs)
