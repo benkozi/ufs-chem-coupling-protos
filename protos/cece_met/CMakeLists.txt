@@ -69,6 +69,7 @@ function(cece_met_run name res ranks steps fixture label timeout)
       FIXTURES_REQUIRED ${fixture}
       LABELS ${label}
       PASS_REGULAR_EXPRESSION "cece_met: completed ${steps} steps"
+      FAIL_REGULAR_EXPRESSION "${PROTOS_EXIT_SIGNAL_REGEX}"
       TIMEOUT ${timeout}
   )
 endfunction()
@@ -159,7 +160,7 @@ set_tests_properties(
     FIXTURES_SETUP cece_met_bad_order_run
     LABELS ci
     PASS_REGULAR_EXPRESSION "cece_met: Initialize( \\(user\\))? failed"
-    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps"
+    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps|${PROTOS_EXIT_SIGNAL_REGEX}"
     TIMEOUT 300
 )
 file(
@@ -201,7 +202,7 @@ set_tests_properties(
     FIXTURES_SETUP cece_met_bad_phase_order_run
     LABELS ci
     PASS_REGULAR_EXPRESSION "cece_met: Run( \\(user\\))? failed"
-    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps"
+    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps|${PROTOS_EXIT_SIGNAL_REGEX}"
     TIMEOUT 300
 )
 file(

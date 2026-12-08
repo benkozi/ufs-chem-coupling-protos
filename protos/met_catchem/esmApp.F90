@@ -88,9 +88,11 @@ contains
 
   !> Per-PET memory (ESMF_VMGetMemInfo, KB, current not peak; NUOPC_Compliance_Base.F90 2307-2397 is the
   !! 8.9.1 caller): every PET logs its own numbers, PET 0 prints the maxima over PETs (ESMF_VMAllReduce).
+  !! The peak (the most this process ever held resident, VmHWM) follows on lines of its own, so the lines
+  !! above keep their text: a component that takes memory and gives it back within a step shows only here.
   subroutine report_memory(when)
     character(len=*), intent(in) :: when
-    integer :: mine(2), most(2)
+    integer :: mine(2), most(2), mine_peak(1), most_peak(1)
     character(len=256) :: line
     call ESMF_VMGetMemInfo(mine(1), mine(2), rc=rc)
     call check(rc, "ESMF_VMGetMemInfo", __LINE__)
@@ -101,7 +103,36 @@ contains
     write (line, '(a,i0,a,i0,a)') trim(name)//": memory per PET max virt ", most(1), " KB phys ", most(2), " KB ("//when//")"
     call ESMF_LogWrite(trim(line), ESMF_LOGMSG_INFO, rc=rc)
     if (local_pet == 0) print '(a)', trim(line)
+    mine_peak(1) = peak_resident_kb()
+    write (line, '(a,i0,a)') trim(name)//": memory peak of this PET phys ", mine_peak(1), " KB ("//when//")"
+    call ESMF_LogWrite(trim(line), ESMF_LOGMSG_INFO, rc=rc)
+    call ESMF_VMAllReduce(vm, sendData=mine_peak, recvData=most_peak, count=1, reduceflag=ESMF_REDUCE_MAX, rc=rc)
+    call check(rc, "ESMF_VMAllReduce memory peak", __LINE__)
+    write (line, '(a,i0,a)') trim(name)//": memory peak per PET max phys ", most_peak(1), " KB ("//when//")"
+    call ESMF_LogWrite(trim(line), ESMF_LOGMSG_INFO, rc=rc)
+    if (local_pet == 0) print '(a)', trim(line)
   end subroutine report_memory
+
+  !> The most resident memory this process has held, in KB: VmHWM of /proc/self/status. -1 where the file or
+  !! the line is missing (not Linux), so the lines are still written and say so.
+  function peak_resident_kb() result(kb)
+    integer :: kb
+    integer :: unit, ios
+    character(len=256) :: text
+    kb = -1
+    open (newunit=unit, file="/proc/self/status", status="old", action="read", iostat=ios)
+    if (ios /= 0) return
+    do
+      read (unit, '(a)', iostat=ios) text
+      if (ios /= 0) exit
+      if (text(1:6) == "VmHWM:") then
+        read (text(7:), *, iostat=ios) kb
+        if (ios /= 0) kb = -1
+        exit
+      end if
+    end do
+    close (unit)
+  end function peak_resident_kb
 
   !> A failed call, decided collectively: every PET reaches this reduce after every checked call, so a failure
   !! on any PET ends the run on all of them through a normal ESMF_Finalize (MPI_Finalize, every rank's stdout

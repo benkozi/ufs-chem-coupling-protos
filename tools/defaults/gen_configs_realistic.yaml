@@ -84,7 +84,8 @@ cece_amio:
   worker_threads: 1
   staging_buffer_count: 2
   staging_buffer_capacity_bytes: 4194304
-  prefetch_depth: 1
+  prefetch_depth: 0
+  staging_max_idle_bytes: 0
 categories:
   so2_aviation_lto:
     apply_method: add

@@ -782,7 +782,7 @@ CECE's cap asks ESMF how many PEs its PET holds (`ESMF_VMGet(vm, localPet, peCou
 
 ### Memory
 
-`cece_amio` in `tools/defaults/gen_configs.yaml` (`worker_threads: 1`, `staging_buffer_count: 2`, `staging_buffer_capacity_bytes: 4194304`, `prefetch_depth: 1`) is written into `cece.yaml` as `driver.amio_*`. A record larger than the capacity still gets a buffer of its own size, and a pool grows past its count on demand: AMIO logs about 25 informational `staging pool grew past configured buffer_count=2 (now 3 slots, ceiling 16)` lines per run. `log_cece_met_catchem` bounds the end-of-run memory: `below 1200000 cece_met_catchem: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \(at end\)` (`tests/log_check.cmake`'s `below <limit> <regex>`: every captured integer at most the limit; `log_check_below_fails` is its failure case on a fake log at task 6's 2348368 KB).
+`cece_amio` in `tools/defaults/gen_configs.yaml` (`worker_threads: 1`, `staging_buffer_count: 2`, `staging_buffer_capacity_bytes: 4194304`, `prefetch_depth: 1`) is written into `cece.yaml` as `driver.amio_*`. Since 2026-12-08 the block is `prefetch_depth: 0` with a new `staging_max_idle_bytes: 0`, and the pool no longer grows past its count (section 21, "What AMIO keeps between reads"); the rest of this paragraph is the state before that. A record larger than the capacity still gets a buffer of its own size, and a pool grows past its count on demand: AMIO logs about 25 informational `staging pool grew past configured buffer_count=2 (now 3 slots, ceiling 16)` lines per run. `log_cece_met_catchem` bounds the end-of-run memory: `below 1200000 cece_met_catchem: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \(at end\)` (`tests/log_check.cmake`'s `below <limit> <regex>`: every captured integer at most the limit; `log_check_below_fails` is its failure case on a fake log at task 6's 2348368 KB).
 
 ### Profiling CECE
 
@@ -1542,3 +1542,127 @@ A second thing this turned up: because ESMF appends to existing PET logs (`esmAp
 - All 54 `ci` tests in one run in the image after the script fix (they ran together on Gaea C7; in the image the 51 others passed in the run before it and nothing they use changed since).
 - The analytic conservation maxima and the memory per PET on Gaea C7 as numbers: the tests that bound them passed, but ctest keeps only the first kilobyte of a passing test's output, and the PET logs stayed on the machine.
 - Whether ESMF 9.0.0b17 exports a yaml-cpp of its own beside the environment's, which CECE and CATChem now both link (`nm -DC --defined-only $(dirname $ESMFMKFILE)/libesmf.so | grep -c ' YAML::'`). Nothing in the tests shows a clash.
+
+## 21. CECE's memory per PET, one Kokkos per process, and the real-size run (CECE issue 202, 2026-12-08)
+
+### Measuring
+
+`CECE_LOG_LEVEL=debug` in the environment of `tools/ci.sh test <label>` turns on CECE's debug records on every rank, among them `[MEM] <label> rss=<n> KB hwm=<n> KB t=<UTC time>` at the start and end of CECE's step, around each stream variable's ingest, plan build (with three stage records inside) and record read. The driver writes the process's high-water mark beside the resident figure: `<driver>: memory peak per PET max phys <n> KB (<when>)`.
+
+```bash
+CECE_LOG_LEVEL=debug tools/ci.sh test wm
+```
+
+```bash
+grep -c "\[MEM\]" build/ci-out/wm/build/protos/cece_met_catchem/run_wm_catchem_cece_control_np6/wm_stdout.txt
+```
+
+`tools/ci.sh test cece-test` builds and runs CECE's own unit tests (five targets by default; `CECE_TEST_TARGETS` and the ctest arguments choose others) against the image's ESMF and Kokkos. `tools/ci.sh test amio-test` does the same for AMIO's unit tests in CECE's HELM checkout (`extern/CECE/extern/helm/libs/amio`; three targets by default, `AMIO_TEST_TARGETS` and the ctest arguments choose others).
+
+### The inventories at their real grid sizes
+
+The realistic C48 set is generated ten times coarser than the files it mirrors (`--grid-factor 10`), and what CECE holds per PET grows with the source grid, so a memory figure from the `ci` or `wm` label says nothing about the weather model. Two settings of `tests/mockdata/CMakeLists.txt` and one of `tools/ci.sh` make the real-size run:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `PROTOS_REALISTIC_GRID_FACTOR` | 10 | coarsening of the realistic C48 inventories; 1 writes 3600 x 1800, 4444 x 2222, 360 x 181 and 144 x 91 x 127 (2.5 GB, 80 to 90 s on the cloud builder) |
+| `PROTOS_REALISTIC_HOURS` | empty (the defaults file's 24) | run length of that set in hours; the weather-model run expects 5 steps per hour |
+| `PROTOS_WM_TIMEOUT` | 900 | timeout in seconds of `proto_wm_catchem_cece_control` |
+| `PROTOS_TEST_CMAKE_ARGS` (environment of `tools/ci.sh test`) | empty | arguments for the prototypes' configure in the `test` stage |
+| `PROTOS_TEST_ENV` (environment of `tools/ci.sh test`) | empty | `NAME=VALUE` pairs, space-separated, exported for the tests only |
+
+```bash
+CECE_LOG_LEVEL=debug PROTOS_TEST_CMAKE_ARGS="-DPROTOS_REALISTIC_GRID_FACTOR=1 -DPROTOS_REALISTIC_HOURS=1 -DPROTOS_WM_TIMEOUT=1800" tools/ci.sh test wm
+```
+
+Only the `wm` label is meant for another factor or length: the `ci` tests on the realistic set (conservation tolerances, time-slice lines, memory ceilings) are set for factor 10 and 24 hours. `log_wm_catchem_cece_control` fails at factor 1 on its memory ceiling; that failure is the measurement.
+
+### Measured (cloud builder, 1 core, 31 GiB; weather-model set, 6 PETs, 48 x 48 blocks; MiB per PET)
+
+| | Factor 10, before | Factor 10, shared plan | Factor 10, and 1 MiB chunk cache | Factor 10, and AMIO keeping nothing | Factor 1, before | Factor 1, shared plan | Factor 1, and 1 MiB chunk cache | Factor 1, and AMIO keeping nothing |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Resident at entry to CECE's first step | 500 to 503 | 499 to 506 | 502 to 505 | 500 to 506 | 500 to 505 | 500 to 503 | 500 to 504 | 500 to 504 |
+| Left resident by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 3715 / 3981 | 2653 / 2655 | 1538 / 1540 | 1021 / 1183 |
+| Peak added by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 4204 / 4559 | 3144 / 3146 | 2129 / 2130 | 1785 / 1947 |
+| Time of the first step | 1.7 to 1.8 s | 0.6 s | 0.7 to 0.8 s | 0.7 s | 110.9 s | 20.3 to 20.7 s | 19.1 to 19.9 s | 18.1 to 18.3 s |
+| Plan builds per PET | 16 | 5 | 5 | 5 | 16 | 5 | 5 | 5 |
+| Six PETs together, second step / last step (GiB) | | | 5.9 / 8.3 | 5.2 / 7.6 | 26 to 27 / killed | 18.1 / 20.6 | 12.2 / 14.5 | 9.8 / 12.2 |
+| Resident at the end of the run (driver line, max) | 1423 | 1390 | 1417 | 1303 | run killed at step 61 (node out of memory, twice) | 3654 | 2541 | 2175 |
+| Later steps, mean / slowest | | | 0.181 s / 0.38 s | 0.197 s / 0.37 s | | 0.200 s / 0.93 s | 0.201 s / 1.27 s | 0.208 s / 1.33 s |
+| `proto_wm_catchem_cece_control` | 336 s | 339 s | 332 s | 335 s | killed | 369 s | 357 s | 354 s |
+
+At factor 1 before the changes, six PETs held 26 to 27 GiB from the second step on and the build was killed with exit code 137 near step 61, exporting nothing; a real-size run then had to be read from a verbose build log (`tools/ci.sh test wm -V`, clipped at 2 MiB) or made short with `PROTOS_REALISTIC_HOURS`.
+
+At factor 10 the chunk-cache setting costs 27 MiB per PET (4 to 5 MiB per HTAP file; not explained), against 1.1 GiB saved at factor 1. "AMIO keeping nothing" is the prototypes' `cece_amio` block at `prefetch_depth: 0` and `staging_max_idle_bytes: 0` on top of the chunk cache: 0.5 GiB less per PET at factor 1 (the median; the highest PET is 0.35 lower) and 110 MiB less at factor 10, where a staging buffer is never smaller than its configured 4 MiB. `log_wm_catchem_cece_control` still fails at factor 1 on its ceiling (2,227,440 KB against 1,700,000; 2,601,912 before the AMIO settings).
+
+### What stays resident after a stream's reads (factor 1)
+
+Per stream variable, the `[MEM]` records give what its plan build and its reads added (`plan begin` to `plan end`, `read begin` to `read end`) and what its ingest left (`ingest begin` to `ingest end`). Read that way, with two measuring runs (`PROTOS_TEST_ENV`), the 2.6 GiB the streams left on PET 0 after the shared plan was:
+
+| Share | MiB on PET 0 | What it is | How it was seen |
+| --- | --- | --- | --- |
+| netCDF chunk caches | about 1100 | every chunked variable of an open file has a cache of uncompressed chunks; its size is netCDF's default at open time, 67,108,864 bytes in the image, and it fills as the variable is read. CECE keeps its files open | opening with a 1 MiB cache: 2593 to 1470 left; HTAP (chunks of 4 x 600 x 1200 floats, 11.5 MiB) 5 chunks, MEGAN (1 x 900 x 1800) up to 10 |
+| freed memory glibc keeps | about 600 | the allocator's arenas after the reads' buffers are freed | `MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072`: 2593 to 1972 left; `malloc_trim(0)` after the step gave back only 105 to 112. With the chunk-cache setting as well: 995 left, the first step leaves 1063 (median over PETs), the one-hour run ends at 1,741,640 KB and takes 37.6 s against 35.0 s |
+| AMIO's look-ahead and staging records | about 450 | after every read AMIO reads the next time record of that variable into a staging buffer and holds it until it is asked for or the file is closed; `driver.amio_prefetch_depth` could not be below 1 (it can now, see "What AMIO keeps between reads"). One window-sized record per variable, and one free buffer per file | the ten CEDS variables (contiguous, so no chunk cache) leave 12.3 MiB each on PET 0 and 7.5 on PET 2: 902 and 548 rows of 3600 floats |
+| the three plan builds | about 460 | 159 to 224 for the first 3600 x 1800 plan, 176 to 193 for the 9 km FENGSHA plan, 115 to 127 for the 2022 FENGSHA plan (PETs 0 and 2) | the rise between a stream's `plan begin` and `plan end` records |
+
+The whole-record read buffers are not in the list: the two 49 MiB records of a time-interpolated stream are returned when its ingest ends (98.8 MiB every time). They are a short-lived rise, below the plan builds' peak.
+
+`build/ci-out/<label>/inventory-storage.txt` (written by the `test` stage) lists how each inventory of the weather-model set is stored: the mock CEDS files are contiguous, HTAP is in chunks of 4 x 600 x 1200 with deflate 1, MEGAN 1 x 900 x 1800. The real files' chunking was not checked.
+
+### The netCDF chunk cache input files are opened with (CECE)
+
+`driver.netcdf_chunk_cache_bytes` (default 1048576; `0` turns the cache off; `-1` keeps netCDF's default). The driver sets netCDF's process-wide default chunk cache to this size while it opens an input file and puts the previous value back (`io::NetcdfDefaultChunkCache`, `cece_netcdf_chunk_cache.hpp`); netCDF takes a file's caches from that default at open time. The driver reads a record's window in one call, so it gains little from a cache.
+
+`test_netcdf_chunk_cache` (5 cases) holds the scope and the setting's parse. Seen red on the builder with the scope doing nothing (3 of 5: the default stays 67,108,864 and a file opened inside the scope gets it), then green with CECE's stream-configuration, handle-key and open-once tests (56 of 56). Results: the tracer totals of the factor-10 and the factor-1 weather-model runs are the same line for line before and after (336 lines on each of two PETs); later steps take 0.20 s on average before and after, and the slowest one 1.3 s against 0.9 s.
+
+The prototypes' configurations do not name the key; they take the default.
+
+### What AMIO keeps between reads (HELM and CECE)
+
+Two settings of AMIO's manifest, added in CECE's HELM checkout (`extern/CECE/extern/helm`, branch `feature/cece-wm-nuopc`, `libs/amio`), and the two CECE keys that write them:
+
+| CECE key (`driver.`) | AMIO manifest key | CECE default | Meaning |
+| --- | --- | --- | --- |
+| `amio_prefetch_depth` | `prefetch.depth` | 2 | records read ahead per variable. `0` is new (the range was [1, 1024]): no look-ahead, a record is read when it is asked for and nothing is fetched after it |
+| `amio_staging_max_idle_bytes` (new) | `staging_pool.max_idle_bytes` (new) | -1: the key is not written and AMIO keeps everything, as before | the most storage a pool keeps in buffers nobody holds. When a buffer is released, free buffers give their storage back, largest first, until what is idle is at most this; `0` keeps nothing. A held buffer is never touched |
+
+A pool belongs to one open file, and CECE keeps its files open, so with the old behaviour every file held a staging buffer per variable for the whole run: the look-ahead record, and the buffer of the record before it on the free list. The prototypes turn both off: `cece_amio.prefetch_depth: 0` and `cece_amio.staging_max_idle_bytes: 0` in `tools/defaults/gen_configs.yaml` and `gen_configs_realistic.yaml`, written to `cece.yaml` as `driver.amio_prefetch_depth` and `driver.amio_staging_max_idle_bytes`; `configs/wm/catchem_cece_control/cece.yaml` is regenerated (those two lines only). CECE's own defaults are unchanged, so a configuration that names neither key behaves as before. `extern/CATChem/tests/Configs/CECE/cece.yaml`, until now the same bytes as the checked-in set's file, was not changed: a CECE without this change refuses a depth of 0.
+
+Tests, in the order they were run on the builder:
+
+| Run | Result |
+| --- | --- |
+| `tools/ci.sh test amio-test`, tests written, AMIO unchanged (red) | 0 of 3: `unit.staging_pool` fails on the idle bound, `unit.config_loader` and `unit.read_prefetch` abort on a depth of 0 |
+| `AMIO_TEST_TARGETS` with the four other read tests added (green) | 7 of 7: `unit.read_prefetch`, `staging_pool`, `config_loader`, `read_bbox_validation`, `read_capacity_guard`, `read_close_guard`, `read_release_view` |
+| `AMIO_TEST_TARGETS=all` | 73 of 86. The 13 are not this change: 11 `integration.mpi_netcdf_*` (`nc_create_par` on the image's netCDF, which has no parallel I/O), `amio_discovery_find_package_resolves_without_rust_cargo_go`, and `unit.evolution_contract`, which fails the same way on the unmodified HELM tree (run from a `git archive` of its `HEAD`). AMIO's property tests (`tests/pbt`) were edited for the new range and were not built |
+| `tools/ci.sh test cece-test`, `test_amio_read_memory_settings` written against stubs (red) | 1 of 7; five cases fail on the settings and the manifest, the file-read case on the test's own registration (no MPI), fixed before the next run |
+| `cece-test` with the stream-configuration, handle-key, stream-key, no-reparse, open-once and driver-configuration suites (green) | 125 of 125 |
+| real size, 1 hour | 8 of 9; first step leaves 1023 / 1185 MiB (median / max), 18.1 s; the ten CEDS variables leave 0.0 MiB each (12.3 on PET 0 and 7.5 on PET 2 before); the streams leave 926 MiB on PET 0 (1470 before) and 1116 on PET 2 (1324) |
+| real size, 24 hours | 8 of 9: 120 steps in 354 s, clean exit; `log_wm_catchem_cece_control` on its ceiling (2,227,440 KB against 1,700,000); six PETs hold 9.8 GiB at step 2 and 12.2 at step 120 |
+| `tools/ci.sh test wm` (factor 10, 24 hours) | 9 of 9; 335 s; end of run 1,333,880 KB, peak 1,484,544 KB (1,451,424 and 1,602,088 before) |
+| `tools/ci.sh test ci` | 58 of 58 in 322 s |
+| `tools/ci.sh test cece-test` with the stage's new defaults | 39 of 39 |
+
+Results are unchanged: at factor 10 and at factor 1 the six PET logs of the 24-hour runs are those of the runs before the change line for line, apart from the eight memory lines per PET (the `MET: tracer` lines among them, 336 on each of PET 0 and PET 3). AMIO's 13 `staging pool grew past configured buffer_count=2` lines per run are gone.
+
+What it costs: a record that the look-ahead had fetched on a worker thread is now read in the calling thread when it is asked for. On the builder's one core that is 0.007 s on the mean later step at factor 1 (0.208 s against 0.201) and 0.016 s at factor 10; the whole run is within 1 %. A host with idle cores per PET and a slow file system would lose more, and was not measured.
+
+After the change the two PETs that were lowest (2 and 5) are the highest by about 160 MiB (1148 and 1183 against 1017 to 1022); before, they were about 160 lower. Not explained.
+
+### One plan for streams on the same source grid (CECE)
+
+CECE cached a regrid plan per stream file. The nine HTAP files, CEDS, QFED and MEGAN carry one 3600 x 1800 grid, so every PET built the same plan twelve times: eight seconds and about a gibibyte of working memory each. `build_regrid_plan` now takes a second cache (`io::SharedRegridPlans`) keyed by what a plan is computed from, without the file's name: the fingerprint and dimensions of the loaded source coordinates, the source geometry settings, the canonical method, the destination band, and the destination's centers, corners, gridspec and settings. It is consulted right after the source coordinates are read, before any mesh or weight is built; on a hit the plan is a copy of the published one, and the copy refers to the same weight arrays. The driver publishes a plan to that cache after every rank has accepted it. A `plan end` record carries `shared=1` for a reused plan.
+
+`test_shared_regrid_plan` (7 cases) holds the contract. Seen red on the builder with the reuse disabled (26 of 27, the failure `SecondFileOnTheSameGridReusesThePublishedPlan`), then green with CECE's existing plan, endpoint and regridding tests (55 of 55). The tracer totals of the factor-10 weather-model run are the same line for line before and after (336 lines on each of two PETs).
+
+### One Kokkos per process
+
+From 2026-11-30 (the image built through the superbuild, `08eb315`) to 2026-12-08 every prototype run aborted at process exit, after its summary line: `malloc_consolidate(): unaligned fastbin chunk detected` or `corrupted size vs. prev_size in fastbins`, SIGABRT, `mpiexec exit status 134`.
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| every rank aborts in a static destructor of `libesmf.so` after `completed 120 steps`; `exit_wm_catchem_cece_control` and `stdout_wm_catchem_cece_control` red, the `ci` runs green | `esmApp` held Kokkos twice. `/opt/kokkos` was static only; CECE's shared libraries each embedded what they use of it, and since CATChem is built with Kokkos on, its link set pulled a second copy into the executable. Nine Kokkos globals (among them `Kokkos::Impl::OpenMPInternal::all_instances`) were defined in both `esmApp` and `libcece_core.so`, both copies registered a destructor for the same object, and its buffer was freed twice. The corrupted fastbin is found by the next consolidating `free`, which happens to be in ESMF. The mechanism of section 16's "ESMF twice", with Kokkos in ESMF's place | the image's Kokkos is built with `-DBUILD_SHARED_LIBS=ON` (`Dockerfile`, stage `kokkos`), so every consumer links `libkokkoscore.so`; the `cece`, `catchem` and `cece-test` stamps hash `KokkosTargets*.cmake`, which changes with the library kind, so the cached trees were rebuilt once; `/opt/kokkos/lib` is in the loader cache as a backstop |
+| the `ci` runs did not show it for a week | a test with a `PASS_REGULAR_EXPRESSION` is not judged on its exit status, and only the `wm` label has an exit check | the prototype runs fail on `Program received signal` or `exited on signal` (`PROTOS_EXIT_SIGNAL_REGEX`, top-level `CMakeLists.txt`); the `test` stage writes `/out/kokkos-once.txt`, the objects that define that global (one line: `/opt/kokkos/lib/libkokkoscore.so`) |
+
+A module environment with a static Kokkos (not checked on Gaea C7 or Ursa) has the same duplication as long as CECE is linked shared there.

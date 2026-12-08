@@ -61,6 +61,12 @@ message(STATUS "manifest coupling step: ${STEP_SECONDS} s")
 include(memory_ceiling)
 message(STATUS "memory ceiling headroom: ${PROTOS_MEMORY_CEILING_HEADROOM_KB} KB")
 
+# A run that completes and then dies at process exit still prints its summary line, and a test with a
+# PASS_REGULAR_EXPRESSION is not judged on its exit status. The prototype runs fail on these lines instead
+# (gfortran's signal handler and mpiexec's report of a rank), as they did from 2026-11-30 to 2026-12-08 unseen
+# while esmApp held Kokkos twice (runbook).
+set(PROTOS_EXIT_SIGNAL_REGEX "Program received signal|exited on signal")
+
 add_subdirectory(tests/smoke)
 add_subdirectory(tests/build_tree)
 add_subdirectory(tests/superbuild)
