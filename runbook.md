@@ -1557,7 +1557,7 @@ CECE_LOG_LEVEL=debug tools/ci.sh test wm
 grep -c "\[MEM\]" build/ci-out/wm/build/protos/cece_met_catchem/run_wm_catchem_cece_control_np6/wm_stdout.txt
 ```
 
-`tools/ci.sh test cece-test` builds and runs CECE's own unit tests (five targets by default; `CECE_TEST_TARGETS` and the ctest arguments choose others) against the image's ESMF and Kokkos. `tools/ci.sh test amio-test` does the same for AMIO's unit tests in CECE's HELM checkout (`extern/CECE/extern/helm/libs/amio`; three targets by default, `AMIO_TEST_TARGETS` and the ctest arguments choose others).
+`tools/ci.sh test cece-test` builds and runs CECE's own unit tests (six targets by default; `CECE_TEST_TARGETS` and the ctest arguments choose others) against the image's ESMF and Kokkos. `tools/ci.sh test amio-test` does the same for AMIO's unit tests in CECE's HELM checkout (`extern/CECE/extern/helm/libs/amio`; three targets by default, `AMIO_TEST_TARGETS` and the ctest arguments choose others).
 
 ### The inventories at their real grid sizes
 
@@ -1579,21 +1579,21 @@ Only the `wm` label is meant for another factor or length: the `ci` tests on the
 
 ### Measured (cloud builder, 1 core, 31 GiB; weather-model set, 6 PETs, 48 x 48 blocks; MiB per PET)
 
-| | Factor 10, before | Factor 10, shared plan | Factor 10, and 1 MiB chunk cache | Factor 10, and AMIO keeping nothing | Factor 1, before | Factor 1, shared plan | Factor 1, and 1 MiB chunk cache | Factor 1, and AMIO keeping nothing |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Resident at entry to CECE's first step | 500 to 503 | 499 to 506 | 502 to 505 | 500 to 506 | 500 to 505 | 500 to 503 | 500 to 504 | 500 to 504 |
-| Left resident by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 3715 / 3981 | 2653 / 2655 | 1538 / 1540 | 1021 / 1183 |
-| Peak added by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 4204 / 4559 | 3144 / 3146 | 2129 / 2130 | 1785 / 1947 |
-| Time of the first step | 1.7 to 1.8 s | 0.6 s | 0.7 to 0.8 s | 0.7 s | 110.9 s | 20.3 to 20.7 s | 19.1 to 19.9 s | 18.1 to 18.3 s |
-| Plan builds per PET | 16 | 5 | 5 | 5 | 16 | 5 | 5 | 5 |
-| Six PETs together, second step / last step (GiB) | | | 5.9 / 8.3 | 5.2 / 7.6 | 26 to 27 / killed | 18.1 / 20.6 | 12.2 / 14.5 | 9.8 / 12.2 |
-| Resident at the end of the run (driver line, max) | 1423 | 1390 | 1417 | 1303 | run killed at step 61 (node out of memory, twice) | 3654 | 2541 | 2175 |
-| Later steps, mean / slowest | | | 0.181 s / 0.38 s | 0.197 s / 0.37 s | | 0.200 s / 0.93 s | 0.201 s / 1.27 s | 0.208 s / 1.33 s |
-| `proto_wm_catchem_cece_control` | 336 s | 339 s | 332 s | 335 s | killed | 369 s | 357 s | 354 s |
+| | Factor 10, before | Factor 10, shared plan | Factor 10, and 1 MiB chunk cache | Factor 10, and AMIO keeping nothing | Factor 1, before | Factor 1, shared plan | Factor 1, and 1 MiB chunk cache | Factor 1, and AMIO keeping nothing | Factor 10, and window-relative plans | Factor 1, and window-relative plans |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Resident at entry to CECE's first step | 500 to 503 | 499 to 506 | 502 to 505 | 500 to 506 | 500 to 505 | 500 to 503 | 500 to 504 | 500 to 504 | 500 to 505 | 502 to 506 |
+| Left resident by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 3715 / 3981 | 2653 / 2655 | 1538 / 1540 | 1021 / 1183 | 255 / 257 | 771 / 926 |
+| Peak added by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 4204 / 4559 | 3144 / 3146 | 2129 / 2130 | 1785 / 1947 | 255 / 257 | 1759 / 1880 |
+| Time of the first step | 1.7 to 1.8 s | 0.6 s | 0.7 to 0.8 s | 0.7 s | 110.9 s | 20.3 to 20.7 s | 19.1 to 19.9 s | 18.1 to 18.3 s | 0.7 s | 17.0 s |
+| Plan builds per PET | 16 | 5 | 5 | 5 | 16 | 5 | 5 | 5 | 5 | 5 |
+| Six PETs together, second step / last step (GiB) | | | 5.9 / 8.3 | 5.2 / 7.6 | 26 to 27 / killed | 18.1 / 20.6 | 12.2 / 14.5 | 9.8 / 12.2 | 5.2 / 7.6 | 8.2 / 10.6 |
+| Resident at the end of the run (driver line, max) | 1423 | 1390 | 1417 | 1303 | run killed at step 61 (node out of memory, twice) | 3654 | 2541 | 2175 | 1300 | 1928 |
+| Later steps, mean / slowest | | | 0.181 s / 0.38 s | 0.197 s / 0.37 s | | 0.200 s / 0.93 s | 0.201 s / 1.27 s | 0.208 s / 1.33 s | 0.201 s / 0.40 s | 0.202 s / 1.15 s |
+| `proto_wm_catchem_cece_control` | 336 s | 339 s | 332 s | 335 s | killed | 369 s | 357 s | 354 s | 336 s | 352 s |
 
 At factor 1 before the changes, six PETs held 26 to 27 GiB from the second step on and the build was killed with exit code 137 near step 61, exporting nothing; a real-size run then had to be read from a verbose build log (`tools/ci.sh test wm -V`, clipped at 2 MiB) or made short with `PROTOS_REALISTIC_HOURS`.
 
-At factor 10 the chunk-cache setting costs 27 MiB per PET (4 to 5 MiB per HTAP file; not explained), against 1.1 GiB saved at factor 1. "AMIO keeping nothing" is the prototypes' `cece_amio` block at `prefetch_depth: 0` and `staging_max_idle_bytes: 0` on top of the chunk cache: 0.5 GiB less per PET at factor 1 (the median; the highest PET is 0.35 lower) and 110 MiB less at factor 10, where a staging buffer is never smaller than its configured 4 MiB. `log_wm_catchem_cece_control` still fails at factor 1 on its ceiling (2,227,440 KB against 1,700,000; 2,601,912 before the AMIO settings).
+At factor 10 the chunk-cache setting costs 27 MiB per PET (4 to 5 MiB per HTAP file; not explained), against 1.1 GiB saved at factor 1. "AMIO keeping nothing" is the prototypes' `cece_amio` block at `prefetch_depth: 0` and `staging_max_idle_bytes: 0` on top of the chunk cache: 0.5 GiB less per PET at factor 1 (the median; the highest PET is 0.35 lower) and 110 MiB less at factor 10, where a staging buffer is never smaller than its configured 4 MiB. "Window-relative plans" is the change of "A plan relative to its source window" below, on top of the others: 250 MiB less per PET at factor 1 (the median; 257 on the highest PET), nothing at factor 10, where the arrays it removes are a hundredth of the size. `log_wm_catchem_cece_control` still fails at factor 1 after 24 hours on its ceiling (1,974,500 KB against 1,700,000; 2,227,440 before the window-relative plans, 2,601,912 before the AMIO settings); the one-hour real-size run is now below it (1,562,824 KB) and passes 9 of 9.
 
 ### What stays resident after a stream's reads (factor 1)
 
@@ -1606,7 +1606,7 @@ Per stream variable, the `[MEM]` records give what its plan build and its reads 
 | AMIO's look-ahead and staging records | about 450 | after every read AMIO reads the next time record of that variable into a staging buffer and holds it until it is asked for or the file is closed; `driver.amio_prefetch_depth` could not be below 1 (it can now, see "What AMIO keeps between reads"). One window-sized record per variable, and one free buffer per file | the ten CEDS variables (contiguous, so no chunk cache) leave 12.3 MiB each on PET 0 and 7.5 on PET 2: 902 and 548 rows of 3600 floats |
 | the three plan builds | about 460 | 159 to 224 for the first 3600 x 1800 plan, 176 to 193 for the 9 km FENGSHA plan, 115 to 127 for the 2022 FENGSHA plan (PETs 0 and 2) | the rise between a stream's `plan begin` and `plan end` records |
 
-The whole-record read buffers are not in the list: the two 49 MiB records of a time-interpolated stream are returned when its ingest ends (98.8 MiB every time). They are a short-lived rise, below the plan builds' peak.
+The whole-record read buffers (window-sized since "A plan relative to its source window") are not in the list: the two 49 MiB records of a time-interpolated stream are returned when its ingest ends (98.8 MiB every time). They are a short-lived rise, below the plan builds' peak.
 
 `build/ci-out/<label>/inventory-storage.txt` (written by the `test` stage) lists how each inventory of the weather-model set is stored: the mock CEDS files are contiguous, HTAP is in chunks of 4 x 600 x 1200 with deflate 1, MEGAN 1 x 900 x 1800. The real files' chunking was not checked.
 
@@ -1627,7 +1627,7 @@ Two settings of AMIO's manifest, added in CECE's HELM checkout (`extern/CECE/ext
 | `amio_prefetch_depth` | `prefetch.depth` | 2 | records read ahead per variable. `0` is new (the range was [1, 1024]): no look-ahead, a record is read when it is asked for and nothing is fetched after it |
 | `amio_staging_max_idle_bytes` (new) | `staging_pool.max_idle_bytes` (new) | -1: the key is not written and AMIO keeps everything, as before | the most storage a pool keeps in buffers nobody holds. When a buffer is released, free buffers give their storage back, largest first, until what is idle is at most this; `0` keeps nothing. A held buffer is never touched |
 
-A pool belongs to one open file, and CECE keeps its files open, so with the old behaviour every file held a staging buffer per variable for the whole run: the look-ahead record, and the buffer of the record before it on the free list. The prototypes turn both off: `cece_amio.prefetch_depth: 0` and `cece_amio.staging_max_idle_bytes: 0` in `tools/defaults/gen_configs.yaml` and `gen_configs_realistic.yaml`, written to `cece.yaml` as `driver.amio_prefetch_depth` and `driver.amio_staging_max_idle_bytes`; `configs/wm/catchem_cece_control/cece.yaml` is regenerated (those two lines only). CECE's own defaults are unchanged, so a configuration that names neither key behaves as before. `extern/CATChem/tests/Configs/CECE/cece.yaml`, until now the same bytes as the checked-in set's file, was not changed: a CECE without this change refuses a depth of 0.
+A pool belongs to one open file, and CECE keeps its files open, so with the old behaviour every file held a staging buffer per variable for the whole run: the look-ahead record, and the buffer of the record before it on the free list. The prototypes turn both off: `cece_amio.prefetch_depth: 0` and `cece_amio.staging_max_idle_bytes: 0` in `tools/defaults/gen_configs.yaml` and `gen_configs_realistic.yaml`, written to `cece.yaml` as `driver.amio_prefetch_depth` and `driver.amio_staging_max_idle_bytes`; `configs/wm/catchem_cece_control/cece.yaml` is regenerated (those two lines only). CECE's own defaults are unchanged, so a configuration that names neither key behaves as before. `extern/CATChem/tests/Configs/CECE/cece.yaml` carries the same two lines since CATChem `1c2c6e6f` and is the same bytes as the checked-in set's file again; a CECE without this change refuses a depth of 0.
 
 Tests, in the order they were run on the builder:
 
@@ -1649,6 +1649,41 @@ Results are unchanged: at factor 10 and at factor 1 the six PET logs of the 24-h
 What it costs: a record that the look-ahead had fetched on a worker thread is now read in the calling thread when it is asked for. On the builder's one core that is 0.007 s on the mean later step at factor 1 (0.208 s against 0.201) and 0.016 s at factor 10; the whole run is within 1 %. A host with idle cores per PET and a slow file system would lose more, and was not measured.
 
 After the change the two PETs that were lowest (2 and 5) are the highest by about 160 MiB (1148 and 1183 against 1017 to 1022); before, they were about 160 lower. Not explained.
+
+### A plan relative to its source window (CECE)
+
+The weights of a host block reference a small rectangle of the source grid, but the matrix was numbered over the whole grid. Two things on every rank then had the whole grid's size: the record buffer of each read (49 MiB of doubles for a 3600 x 1800 record, zero-filled and filled again for every record), and two arrays inside every plan with one entry per source cell, the source fractions and areas AXIS returns with the weights (99 MiB for a 3600 x 1800 plan, 158 MiB for the 4444 x 2222 one). The second is most of the "three plan builds" row of the table above, and was not seen when the read buffers were measured as a short-lived rise.
+
+`make_plan_window_relative` (`cece_regridder_utils.hpp`), called by `build_regrid_plan`, takes the rows and columns the weights use, renumbers the weights over that window and cuts the two arrays to it. The plan then applies to a record of the window alone (`apply_regrid_plan_to_record`), the read asks AMIO for the window in rows and columns (`plan_read_window`; it was rows only), and the values read become the plan's record without a second buffer (`fill_plan_record`). The renumbering keeps the order of the weights, so the mapped field is the same number for number. `apply_regrid_plan` still takes a record of the whole grid, for tests and benchmarks.
+
+| Kept as before | Why |
+| --- | --- |
+| a block that straddles the source grid's seam uses every column | the column window is one interval that does not wrap; a wrapped window needs two reads per record |
+| a plan with a linear reconstruction (second-order conservative) stays numbered over the whole grid, with a row window for its reads | the reconstruction computes a gradient in every source cell from neighbours indexed over the whole grid. `build_regrid_plan` refuses second order for a rectilinear inventory, so no stream of the weather-model set is such a plan |
+
+Windows of the weather-model set at factor 1, from the `read end` records (`window_rows=`, the new `window_cols=`, `buffer_elements=`):
+
+| PET | 3600 x 1800 streams | 9 km FENGSHA (4444 x 2222) | Record buffer of a 3600 x 1800 read |
+| --- | --- | --- | --- |
+| 0, 1, 4 (tiles on the equator, off the seam) | 902 x 902 | 1092 x 1093 | 6.2 MiB (49.4 before) |
+| 3 (the tile on the seam) | 902 x 3600 | 1092 x 4420 | 24.8 MiB |
+| 2, 5 (polar tiles) | 548 x 3600 | 649 or 650 x 4443 | 15.1 MiB |
+
+Runs, in the order they were made on the builder:
+
+| Run | Result |
+| --- | --- |
+| `tools/ci.sh test cece-test`, `test_window_relative_plan` against stubs (red) | 0 of 8: seven cases on the missing implementation; the eighth built a second-order plan from the file, which `build_regrid_plan` refuses for a rectilinear inventory, and was replaced by a hand-built plan that was not seen red |
+| `cece-test` with CECE's plan, regrid, endpoint, band and geometry suites (green; 20 targets) | 111 of 111 |
+| real size, 1 hour | 9 of 9 (the first real-size run under the ceiling: 1,562,824 KB); first step leaves 770 / 926 MiB (median / max) in 17.0 s; streams leave 623 MiB on PET 0 (926 before), 836 on PET 2 (1116), 754 on PET 3 (950); the 9 km FENGSHA plan build leaves 38 MiB on PET 0 (185 before) |
+| real size, 24 hours | 8 of 9: 120 steps in 352 s, clean exit; `log_wm_catchem_cece_control` on its ceiling (1,974,500 KB against 1,700,000); six PETs hold 8.2 GiB at step 2 and 10.6 at step 120 |
+| `tools/ci.sh test wm` (factor 10, 24 hours) | 9 of 9; 336 s; end of run 1,331,504 KB, peak 1,482,168 KB |
+| `tools/ci.sh test ci` | 58 of 58 in 333 s |
+| `tools/ci.sh test cece-test` with the stage's new defaults | 47 of 47 |
+
+Results are unchanged: the six PET logs of the three weather-model runs are those of the runs before the change line for line, apart from the eight memory lines per PET (336 `MET: tracer` lines on every PET of the 24-hour runs). The first step is 1.3 s shorter at real size (no 49 MiB buffer to clear and fill per record); later steps are as before.
+
+The peak of the first step is 26 MiB lower on the median PET and 67 on the highest. It is still the plan builds: the mesh of the whole source grid.
 
 ### One plan for streams on the same source grid (CECE)
 
