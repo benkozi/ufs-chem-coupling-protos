@@ -285,8 +285,8 @@ COPY --from=test /out /
 # arguments change; the fetched grid files are kept in a second mount and copied in before the configure.
 # A red ctest does not fail the stage: its status goes to /out/ctest.status, its output to /out/ctest.log.
 FROM base AS cece-test
-ARG CECE_TEST_TARGETS="test_log_level_switch test_memory_probe test_shared_regrid_plan test_netcdf_chunk_cache test_amio_read_memory_settings test_window_relative_plan"
-ARG CTEST_ARGS="-R ^(LogLevelSwitchTest|MemoryProbeTest|SharedRegridPlanTest|NetcdfChunkCacheTest|AmioReadMemorySettingsTest|WindowRelativePlanTest)[.]"
+ARG CECE_TEST_TARGETS="test_log_level_switch test_memory_probe test_shared_regrid_plan test_netcdf_chunk_cache test_amio_read_memory_settings test_window_relative_plan test_source_window_mesh"
+ARG CTEST_ARGS="-R ^(LogLevelSwitchTest|MemoryProbeTest|SharedRegridPlanTest|NetcdfChunkCacheTest|AmioReadMemorySettingsTest|WindowRelativePlanTest|SourceWindowMeshTest|WindowRegridEqualsGlobalTest)[.]"
 COPY --from=kokkos /opt/kokkos /opt/kokkos
 COPY extern/CECE /opt/cece-test/src
 RUN --mount=type=cache,id=protos-cece-test-build,target=/opt/cece-test/build,sharing=locked \

@@ -1557,7 +1557,7 @@ CECE_LOG_LEVEL=debug tools/ci.sh test wm
 grep -c "\[MEM\]" build/ci-out/wm/build/protos/cece_met_catchem/run_wm_catchem_cece_control_np6/wm_stdout.txt
 ```
 
-`tools/ci.sh test cece-test` builds and runs CECE's own unit tests (six targets by default; `CECE_TEST_TARGETS` and the ctest arguments choose others) against the image's ESMF and Kokkos. `tools/ci.sh test amio-test` does the same for AMIO's unit tests in CECE's HELM checkout (`extern/CECE/extern/helm/libs/amio`; three targets by default, `AMIO_TEST_TARGETS` and the ctest arguments choose others).
+`tools/ci.sh test cece-test` builds and runs CECE's own unit tests (seven targets by default; `CECE_TEST_TARGETS` and the ctest arguments choose others) against the image's ESMF and Kokkos. `tools/ci.sh test amio-test` does the same for AMIO's unit tests in CECE's HELM checkout (`extern/CECE/extern/helm/libs/amio`; three targets by default, `AMIO_TEST_TARGETS` and the ctest arguments choose others).
 
 ### The inventories at their real grid sizes
 
@@ -1579,21 +1579,21 @@ Only the `wm` label is meant for another factor or length: the `ci` tests on the
 
 ### Measured (cloud builder, 1 core, 31 GiB; weather-model set, 6 PETs, 48 x 48 blocks; MiB per PET)
 
-| | Factor 10, before | Factor 10, shared plan | Factor 10, and 1 MiB chunk cache | Factor 10, and AMIO keeping nothing | Factor 1, before | Factor 1, shared plan | Factor 1, and 1 MiB chunk cache | Factor 1, and AMIO keeping nothing | Factor 10, and window-relative plans | Factor 1, and window-relative plans |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Resident at entry to CECE's first step | 500 to 503 | 499 to 506 | 502 to 505 | 500 to 506 | 500 to 505 | 500 to 503 | 500 to 504 | 500 to 504 | 500 to 505 | 502 to 506 |
-| Left resident by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 3715 / 3981 | 2653 / 2655 | 1538 / 1540 | 1021 / 1183 | 255 / 257 | 771 / 926 |
-| Peak added by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 4204 / 4559 | 3144 / 3146 | 2129 / 2130 | 1785 / 1947 | 255 / 257 | 1759 / 1880 |
-| Time of the first step | 1.7 to 1.8 s | 0.6 s | 0.7 to 0.8 s | 0.7 s | 110.9 s | 20.3 to 20.7 s | 19.1 to 19.9 s | 18.1 to 18.3 s | 0.7 s | 17.0 s |
-| Plan builds per PET | 16 | 5 | 5 | 5 | 16 | 5 | 5 | 5 | 5 | 5 |
-| Six PETs together, second step / last step (GiB) | | | 5.9 / 8.3 | 5.2 / 7.6 | 26 to 27 / killed | 18.1 / 20.6 | 12.2 / 14.5 | 9.8 / 12.2 | 5.2 / 7.6 | 8.2 / 10.6 |
-| Resident at the end of the run (driver line, max) | 1423 | 1390 | 1417 | 1303 | run killed at step 61 (node out of memory, twice) | 3654 | 2541 | 2175 | 1300 | 1928 |
-| Later steps, mean / slowest | | | 0.181 s / 0.38 s | 0.197 s / 0.37 s | | 0.200 s / 0.93 s | 0.201 s / 1.27 s | 0.208 s / 1.33 s | 0.201 s / 0.40 s | 0.202 s / 1.15 s |
-| `proto_wm_catchem_cece_control` | 336 s | 339 s | 332 s | 335 s | killed | 369 s | 357 s | 354 s | 336 s | 352 s |
+| | Factor 10, before | Factor 10, shared plan | Factor 10, and 1 MiB chunk cache | Factor 10, and AMIO keeping nothing | Factor 1, before | Factor 1, shared plan | Factor 1, and 1 MiB chunk cache | Factor 1, and AMIO keeping nothing | Factor 10, and window-relative plans | Factor 1, and window-relative plans | Factor 10, and the source cut to the block | Factor 1, and the source cut to the block |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Resident at entry to CECE's first step | 500 to 503 | 499 to 506 | 502 to 505 | 500 to 506 | 500 to 505 | 500 to 503 | 500 to 504 | 500 to 504 | 500 to 505 | 502 to 506 | 501 to 505 | 502 to 505 |
+| Left resident by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 3715 / 3981 | 2653 / 2655 | 1538 / 1540 | 1021 / 1183 | 255 / 257 | 771 / 926 | 249 / 253 | 742 / 845 |
+| Peak added by the first step, median / max | 365 / 383 | 339 / 346 | 367 / 370 | 257 / 262 | 4204 / 4559 | 3144 / 3146 | 2129 / 2130 | 1785 / 1947 | 255 / 257 | 1759 / 1880 | 249 / 253 | 742 / 845 |
+| Time of the first step | 1.7 to 1.8 s | 0.6 s | 0.7 to 0.8 s | 0.7 s | 110.9 s | 20.3 to 20.7 s | 19.1 to 19.9 s | 18.1 to 18.3 s | 0.7 s | 17.0 s | 0.6 s | 10.9 s |
+| Plan builds per PET | 16 | 5 | 5 | 5 | 16 | 5 | 5 | 5 | 5 | 5 | 5 | 5 |
+| Six PETs together, second step / last step (GiB) | | | 5.9 / 8.3 | 5.2 / 7.6 | 26 to 27 / killed | 18.1 / 20.6 | 12.2 / 14.5 | 9.8 / 12.2 | 5.2 / 7.6 | 8.2 / 10.6 | 5.2 / 7.6 | 8.0 / 10.2 |
+| Resident at the end of the run (driver line, max) | 1423 | 1390 | 1417 | 1303 | run killed at step 61 (node out of memory, twice) | 3654 | 2541 | 2175 | 1300 | 1928 | 1299 | 1855 |
+| Later steps, mean / slowest | | | 0.181 s / 0.38 s | 0.197 s / 0.37 s | | 0.200 s / 0.93 s | 0.201 s / 1.27 s | 0.208 s / 1.33 s | 0.201 s / 0.40 s | 0.202 s / 1.15 s | 0.204 s / 0.38 s | 0.212 s / 1.15 s |
+| `proto_wm_catchem_cece_control` | 336 s | 339 s | 332 s | 335 s | killed | 369 s | 357 s | 354 s | 336 s | 352 s | 344 s | 353 s |
 
 At factor 1 before the changes, six PETs held 26 to 27 GiB from the second step on and the build was killed with exit code 137 near step 61, exporting nothing; a real-size run then had to be read from a verbose build log (`tools/ci.sh test wm -V`, clipped at 2 MiB) or made short with `PROTOS_REALISTIC_HOURS`.
 
-At factor 10 the chunk-cache setting costs 27 MiB per PET (4 to 5 MiB per HTAP file; not explained), against 1.1 GiB saved at factor 1. "AMIO keeping nothing" is the prototypes' `cece_amio` block at `prefetch_depth: 0` and `staging_max_idle_bytes: 0` on top of the chunk cache: 0.5 GiB less per PET at factor 1 (the median; the highest PET is 0.35 lower) and 110 MiB less at factor 10, where a staging buffer is never smaller than its configured 4 MiB. "Window-relative plans" is the change of "A plan relative to its source window" below, on top of the others: 250 MiB less per PET at factor 1 (the median; 257 on the highest PET), nothing at factor 10, where the arrays it removes are a hundredth of the size. `log_wm_catchem_cece_control` still fails at factor 1 after 24 hours on its ceiling (1,974,500 KB against 1,700,000; 2,227,440 before the window-relative plans, 2,601,912 before the AMIO settings); the one-hour real-size run is now below it (1,562,824 KB) and passes 9 of 9.
+At factor 10 the chunk-cache setting costs 27 MiB per PET (4 to 5 MiB per HTAP file; not explained), against 1.1 GiB saved at factor 1. "AMIO keeping nothing" is the prototypes' `cece_amio` block at `prefetch_depth: 0` and `staging_max_idle_bytes: 0` on top of the chunk cache: 0.5 GiB less per PET at factor 1 (the median; the highest PET is 0.35 lower) and 110 MiB less at factor 10, where a staging buffer is never smaller than its configured 4 MiB. "Window-relative plans" is the change of "A plan relative to its source window" below, on top of the others: 250 MiB less per PET at factor 1 (the median; 257 on the highest PET), nothing at factor 10, where the arrays it removes are a hundredth of the size. "The source cut to the block" is the change of "A source prepared only where the block can touch it" below, on top of the others: the first step's peak is now what the step leaves (1.0 GiB lower on the median and the highest PET at factor 1), the step is 6 s shorter, and a little less stays (29 MiB on the median PET, 81 on the highest; PET 3 keeps 20 more). `log_wm_catchem_cece_control` still fails at factor 1 after 24 hours on its ceiling (1,899,716 KB against 1,700,000; 1,974,500 before the cut, 2,227,440 before the window-relative plans, 2,601,912 before the AMIO settings); the one-hour real-size run is below it (1,489,524 KB) and passes 9 of 9.
 
 ### What stays resident after a stream's reads (factor 1)
 
@@ -1683,7 +1683,66 @@ Runs, in the order they were made on the builder:
 
 Results are unchanged: the six PET logs of the three weather-model runs are those of the runs before the change line for line, apart from the eight memory lines per PET (336 `MET: tracer` lines on every PET of the 24-hour runs). The first step is 1.3 s shorter at real size (no 49 MiB buffer to clear and fill per record); later steps are as before.
 
-The peak of the first step is 26 MiB lower on the median PET and 67 on the highest. It is still the plan builds: the mesh of the whole source grid.
+The peak of the first step is 26 MiB lower on the median PET and 67 on the highest. It was still the plan builds, the mesh of the whole source grid, which the next section removes.
+
+### A source prepared only where the block can touch it (CECE)
+
+To generate a block's weights, every rank prepared the whole source grid: for a conservative plan a mesh of all its cells (6.48 million at 0.1 degree; 400 MiB held while AXIS built its search tree and clipped, about 1 GiB at the peak), for a nearest-neighbor plan a sample for each of its centers (9.9 million for the 9 km FENGSHA file, 0.7 GiB at the peak). The weights then used an eighth of it.
+
+For a rectilinear source the cells follow from two axes, so any part can be made without the rest. `cece_source_window.hpp` describes such a source by its axes (`rectilinear_source`), finds the rows and columns a destination can touch (`source_box_for_cells` from the destination cells' corners, `source_box_for_points` from its centers; two more rows and columns on each side), and builds the mesh of those cells alone (`build_source_box_mesh`). `build_regrid_plan` generates the weights from that part and renumbers them straight to the window they use; the mesh of the whole grid is no longer made first (`prepare_grid_geometry` is called only when something needs it).
+
+| What | How |
+| --- | --- |
+| the cells are the whole grid's | the corner lattice comes from AXIS's own corner synthesis, run on two thin grids (every column with three rows, three columns with every row), and the areas from the same expression AXIS uses; `TheCellsAreThoseOfTheWholeGridsMesh` compares corners and areas bit for bit over seven layouts |
+| a block on the source's seam | two runs of columns (PET 3 builds 819,930 cells, as its neighbours do); its record for reads is still one interval of the whole width |
+| a block over a pole, or reaching a polar row of the source | every column of its rows (PETs 2 and 5: 550 x 3600 of 1800 x 3600) |
+| a box that was too small | the weights may not use the box's outer ring (`source_box_ring_is_unused`); if they do, or nothing overlaps, the plan is generated from the whole grid and an info record says so. No plan of the weather-model set fell back |
+
+Prepared whole, as before, with `cut=0` in the `plan stage=source_mesh` or `source_samples` debug record:
+
+| Source or plan | Why |
+| --- | --- |
+| curvilinear centers, a gridspec file, a mask, bounds in the file (CF `bounds`) | not described by two axes of centers; a file with bounds also builds its whole mesh when it is loaded, which this does not change |
+| bilinear, bicubic, second-order conservative | their stencils are located on the whole structured source |
+| a conservative plan onto a host block that is itself a latitude-longitude lattice | AXIS then overlaps the two lattices as rectangles in place of clipping cell against cell, and a part of the source that is not one lattice would send it to the clipper, with other weights (up to 0.65 % apart in the first green attempt). A cubed-sphere block is general quadrilaterals and is cut; a destination of constant-latitude strips is overlaid cell by cell and is cut |
+
+What a rank builds for one plan at factor 1 (`plan stage=source_mesh cells=<built> of <grid>`, `source_samples` for nearest neighbor), and the rise of resident memory above the plan's start at its peak (median / max over PETs):
+
+| Plan | PETs 0, 1, 3, 4 | PETs 2, 5 (polar) | Peak rise before | Peak rise now | Time before / now (max) |
+| --- | --- | --- | --- | --- | --- |
+| first 3600 x 1800 conservative plan | 819,930 of 6,480,000 | 1,980,000 | 975 / 1064 MiB | 198 / 537 MiB | 8.1 s / 4.8 s |
+| 9 km FENGSHA, nearest neighbor (4444 x 2222) | 264,136 of 9,874,568 | 2,691,864 or 2,687,748 | 716 / 747 MiB | 50 / 120 MiB | 2.5 s / 0.6 s |
+| 2022 FENGSHA, nearest neighbor (3600 x 1800) | 213,600 of 6,480,000 | 1,822,670 | below the earlier peak | 4 / 65 MiB | 1.6 s / 0.4 s |
+| 360 x 181 and 144 x 91 conservative plans | 9,025 of 65,160; 2,091 or 2,050 of 13,104 | 20,880; 4,320 | | | |
+
+The `plan stage=window` record also carries a fingerprint of the weights (`nnz=`, `cell_sum=`, the sum of the source cells they reference numbered over the whole grid, and `weight_sum=`), for comparing two builds of a plan.
+
+Runs, in the order they were made on the builder:
+
+| Run | Result |
+| --- | --- |
+| `cece-test`, `test_source_window_mesh` against stubs (red) | 0 of 10 (the cases as first written; the comparison blocks were changed and two cases added after the first green attempt, and those versions were not seen red) |
+| the same with the implementation, first attempt | 7 of 10: the nearest-neighbor plans equal the whole grid's weight for weight; the conservative plans did not, because the test's blocks were latitude-longitude lattices (see the table above and the two AXIS notes below). The blocks became general quadrilaterals and the cut was withheld from lattice destinations |
+| `test_source_window_mesh` (green) | 12 of 12 (two cases added) |
+| `cece-test` with every CECE target that touches plans or geometry (29 targets) | 165 of 165 |
+| real size, 1 hour | 9 of 9; the first step adds 744 / 844 MiB at its peak (1760 / 1880 before) and takes 10.9 s (17.0); the run ends at 1,489,524 KB (1,562,824) with a peak of 1,640,188 KB (2,438,508) |
+| real size, 24 hours | 8 of 9: 120 steps in 353 s, clean exit; `log_wm_catchem_cece_control` on its ceiling (1,899,716 KB against 1,700,000); peak 2,050,380 KB (2,440,016); six PETs hold 8.0 GiB at step 2 and 10.2 at step 120 |
+| `tools/ci.sh test wm` (factor 10, 24 hours) | 9 of 9; 344 s; end of run 1,330,264 KB, peak 1,480,928 KB |
+| `tools/ci.sh test ci` | 58 of 58 in 342 s |
+| `tools/ci.sh test cece-test` with the stage's new defaults | 59 of 59 |
+
+Results: the six PET logs of the three weather-model runs are those of the runs before the change line for line, apart from the eight memory lines per PET (336 `MET: tracer` lines on every PET of the 24-hour runs). In the unit test the conservative and nearest-neighbor plans generated from the block's part equal those from the whole grid weight for weight (largest difference 0) for blocks away from everything, on the seam, next to a pole and over it, on sources from 0 or 180 W and with rows on the poles.
+
+One difference was measured. At real size the 3600 x 1800 conservative plan has 845,620 weights on PETs 0, 1, 3 and 4 where it had 847,520; every other plan has the count it had. Those tiles have edges on meridians and the equator, where the 0.1-degree grid has cell edges; a block cell and a source cell that only share an edge overlap in no area, and whether AXIS's clipper returns nothing or a weight of rounding size for the pair depends on the last bit of the corners' sines and cosines, which AXIS takes from a table for a whole even lattice and computes for any other mesh. `EdgesOnSourceCellEdgesDifferOnlyByOverlapsOfNoArea` reproduces it on a regional 0.1-degree source (23,906 weights in both plans, 3 only in one, the largest 2.7e-15) and holds every such weight below 1e-12; the sum of a tile's weights is 2304 to 1e-10 at real size.
+
+Later steps were 0.212 s on average at real size against 0.202 before (0.200 to 0.208 over the earlier real-size runs), 0.221 against 0.208 in the one-hour runs; `proto_wm_catchem_cece_control` took 353 s against 352, the first step's 6 s included. Not explained; the plans and the reads are the same. One guess, not checked: with the peak gone the allocator holds no pool of touched pages from the first step, and each step's buffers are faulted in afresh.
+
+Two things in AXIS (HELM `448a3e8`) came out of the comparison. Neither is changed here, and neither affects the weather-model set (cubed-sphere blocks, sources stored south to north):
+
+| What | Where it shows |
+| --- | --- |
+| a whole even lattice whose rows go from north to south is read from south to north by the regular-grid shortcuts (`detect_regular_grid` accepts the connectivity without looking at the direction of the rows; the node table of sines and cosines and the rectangle overlap then take row `j` at `lat_min + j * delta`) | a conservative plan from the whole grid of such a source onto general quadrilaterals has no weights at all away from the equator (`ThePlanPutsTheSourcesLatitudesWhereTheyBelong` prints it: no weights against 400 for a block at 20 to 35 N, 97 against 404 on the equator, the source's latitudes mapped 6 to 87 degrees off). The plan from the block's part is right (0.0003 to 0.35 degrees off), because its mesh is not a lattice. A plan still generated from the whole grid (a lattice destination, a fallback) has the defect; a source with bounds in the file does not, its mesh being one of separate cells. The mock inventories are all written south to north (`tools/realistic_defaults.py` takes the lower of a file's first and last latitude), so the set never had such a source |
+| the rectangle overlap of two even lattices does not join the ends of the source: a destination cell across the source's seam gets no weight from the columns on one side | a latitude-longitude host block on the seam of the source (the first attempt's seam block: columns 0 and 1 unused, 336 weights against 356). Not reached by a cubed-sphere block |
 
 ### One plan for streams on the same source grid (CECE)
 
