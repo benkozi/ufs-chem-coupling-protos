@@ -63,7 +63,12 @@ class Driver(Strict):
         description="Nominal bytes per AMIO staging buffer (cece_amio).", gt=0
     )
     amio_prefetch_depth: int = Field(
-        description="AMIO records read ahead per data file (cece_amio).", gt=0
+        description="AMIO records read ahead per stream variable; 0 for none (cece_amio).",
+        ge=0,
+    )
+    amio_staging_max_idle_bytes: int = Field(
+        description="Bytes AMIO keeps on released staging buffers per data file; -1 keeps all (cece_amio).",
+        ge=-1,
     )
 
 
@@ -274,6 +279,7 @@ def cece_config(
             amio_staging_buffer_count=amio.staging_buffer_count,
             amio_staging_buffer_capacity_bytes=amio.staging_buffer_capacity_bytes,
             amio_prefetch_depth=amio.prefetch_depth,
+            amio_staging_max_idle_bytes=amio.staging_max_idle_bytes,
         ),
         species=species,
         cece_data=CeceData(streams=streams),

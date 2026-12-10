@@ -10,11 +10,15 @@ set(_log_check ${PROJECT_SOURCE_DIR}/tests/log_check.cmake)
 # A run's memory ceiling, appended to its spec as log_check's `below` on the driver's end-of-run line of every
 # PET. <ceiling KB> is the image's; cmake/memory_ceiling.cmake adds PROTOS_MEMORY_CEILING_HEADROOM_KB to it
 # (0 unless a build sets it: Gaea C7 does, runbook section 20).
+# The end-of-run line holds what is resident when the run ends. The driver's peak line (VmHWM, the most the
+# process ever held) is required next to it, so a run's transient peak is in every PET log; it has no ceiling
+# yet (CECE#202 sets one from the measured value).
 function(memory_ceiling_directive spec ceiling_kb driver)
   protos_memory_ceiling(_ceiling ${ceiling_kb})
   file(
     APPEND ${spec}
     "below ${_ceiling} ${driver}: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \\(at end\\)\n"
+    "require ${driver}: memory peak per PET max phys [0-9]+ KB \\(at end\\)\n"
   )
 endfunction()
 
@@ -36,6 +40,7 @@ function(cece_met_catchem_run name res ranks steps fixtures label timeout)
       FIXTURES_REQUIRED "${fixtures}"
       LABELS ${label}
       PASS_REGULAR_EXPRESSION "cece_met_catchem: completed ${steps} steps"
+      FAIL_REGULAR_EXPRESSION "${PROTOS_EXIT_SIGNAL_REGEX}"
       TIMEOUT ${timeout}
   )
 endfunction()
@@ -180,7 +185,7 @@ set_tests_properties(
     LABELS ci
     ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
     PASS_REGULAR_EXPRESSION "cece_met_catchem: Initialize( \\(user\\))? failed"
-    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps"
+    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps|${PROTOS_EXIT_SIGNAL_REGEX}"
     TIMEOUT 300
 )
 file(
@@ -262,7 +267,7 @@ set_tests_properties(
     FIXTURES_REQUIRED "mockdata;genconfigs_np12"
     LABELS ci
     PASS_REGULAR_EXPRESSION "cece_met_catchem: completed 120 steps"
-    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG"
+    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|${PROTOS_EXIT_SIGNAL_REGEX}"
     TIMEOUT 600
 )
 
@@ -298,6 +303,7 @@ set_tests_properties(
     LABELS profile
     ENVIRONMENT "${_profile_env}"
     PASS_REGULAR_EXPRESSION "cece_met_catchem: completed 120 steps"
+    FAIL_REGULAR_EXPRESSION "${PROTOS_EXIT_SIGNAL_REGEX}"
     TIMEOUT 600
 )
 
@@ -379,6 +385,7 @@ if(EXISTS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest_realistic.yaml)
       LABELS ci
       ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
       PASS_REGULAR_EXPRESSION "cece_met_catchem: completed 120 steps"
+      FAIL_REGULAR_EXPRESSION "${PROTOS_EXIT_SIGNAL_REGEX}"
       TIMEOUT 600
   )
 
@@ -553,6 +560,16 @@ grow MET: tracer so2 area-weighted sum ([-+0-9.E]+) at
       LABELS wm
       TIMEOUT 120
   )
+  # PROTOS_WM_TIMEOUT: 900 s holds the run on the CI-sized inventories (about 340 s). On the real grid sizes
+  # (PROTOS_REALISTIC_GRID_FACTOR=1, tests/mockdata) CECE's first step alone takes minutes per PET; set it then.
+  set(PROTOS_WM_TIMEOUT 900 CACHE STRING "Timeout in seconds of the weather-model set's run")
+  # The run's step count: 120 (24 hours of 720 s steps, the realistic defaults' clock), or 5 for each hour of
+  # PROTOS_REALISTIC_HOURS (tests/mockdata) when the set was generated for a short run.
+  set(_wm_steps 120)
+  if(NOT "${PROTOS_REALISTIC_HOURS}" STREQUAL "")
+    math(EXPR _wm_steps "${PROTOS_REALISTIC_HOURS} * 3600 / 720")
+  endif()
+  message(STATUS "weather-model set: ${_wm_steps} steps expected")
   # The run passes on its summary line; mpiexec's exit status goes to wm_exit_status.txt for exit_wm_<set>, so a
   # run that completes and then dies in its exit handlers shows as exactly that: this test green, that one red.
   # The file of an earlier run is removed first: a run killed by the TIMEOUT writes none.
@@ -570,8 +587,8 @@ grow MET: tracer so2 area-weighted sum ([-+0-9.E]+) at
       FIXTURES_SETUP wm_${_wm_set}_run
       LABELS wm
       ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
-      PASS_REGULAR_EXPRESSION "wm_${_wm_set}: completed 120 steps"
-      TIMEOUT 900
+      PASS_REGULAR_EXPRESSION "wm_${_wm_set}: completed ${_wm_steps} steps"
+      TIMEOUT ${PROTOS_WM_TIMEOUT}
   )
   # (the status is written as a phrase: log_check tests a match as a CMake value, and a bare 0 is false)
   file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exit_wm.spec "require mpiexec exit status 0$\n")
@@ -610,9 +627,9 @@ forbid ERROR LOCATION
 forbid is an invalid value
 forbid double free or corruption
 forbid exited on signal
-require wm_catchem_cece_control: completed 120 steps
 ]=]
   )
+  file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/stdout_wm.spec "require wm_catchem_cece_control: completed ${_wm_steps} steps\n")
   add_test(
     NAME stdout_wm_${_wm_set}
     COMMAND

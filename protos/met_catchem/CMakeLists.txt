@@ -74,6 +74,7 @@ function(met_catchem_run name res ranks steps fixture label timeout)
       FIXTURES_REQUIRED ${fixture}
       LABELS ${label}
       PASS_REGULAR_EXPRESSION "met_catchem: completed ${steps} steps"
+      FAIL_REGULAR_EXPRESSION "${PROTOS_EXIT_SIGNAL_REGEX}"
       TIMEOUT ${timeout}
   )
 endfunction()

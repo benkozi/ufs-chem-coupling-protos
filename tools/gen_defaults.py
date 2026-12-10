@@ -113,8 +113,18 @@ class CeceAmio(Strict):
         gt=0,
     )
     prefetch_depth: int = Field(
-        description="driver.amio_prefetch_depth: records read ahead per data file.",
-        gt=0,
+        description=(
+            "driver.amio_prefetch_depth: records AMIO keeps read ahead per stream variable. 0 reads a record "
+            "when it is needed and holds none between reads."
+        ),
+        ge=0,
+    )
+    staging_max_idle_bytes: int = Field(
+        description=(
+            "driver.amio_staging_max_idle_bytes: bytes of storage AMIO keeps on released staging buffers, per "
+            "data file. 0 frees a buffer when its read is done; -1 keeps all (CECE's default)."
+        ),
+        ge=-1,
     )
 
 
@@ -206,7 +216,8 @@ class GenDefaults(Strict):
     cece_amio: CeceAmio = Field(
         description=(
             "CECE's AMIO staging-pool sizes, written into cece.yaml's driver block. CECE's defaults (8 "
-            "buffers of 32 MiB, prefetch 2, one pool per data file) fill about 2.1 GB per PET at C48."
+            "buffers of 32 MiB, prefetch 2, one pool per data file) fill about 2.1 GB per PET at C48; the "
+            "look-ahead records and the storage kept on released buffers are what stays after the reads."
         )
     )
     categories: dict[str, CategoryDefaults] = Field(

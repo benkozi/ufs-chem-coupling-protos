@@ -17,8 +17,8 @@ from tools.settings import get_settings
 # hosted_imports anthro/SO2, `CECE -> MET` in run_sequence, catchem_units, diagnostics off, Verbosity low; the
 # performance task cece_amio; issue #18 the model defaults scale_factor, inactive and time_interpolation, the file unchanged;
 # issue #16 the labels ATM and CHM and the weather model's two-phase order in run_sequence, and the
-# model field wm_driver, null here).
-GEN_DEFAULTS_DIGEST = "8e4d5e8212a8af8965a198820aaada2ae2e33cf2de84792a0aa664d76abd42c5"
+# model field wm_driver, null here; CECE#202 cece_amio prefetch_depth 0 and the new staging_max_idle_bytes 0).
+GEN_DEFAULTS_DIGEST = "3ff554c6f0eb18463814f86fd7ec0be8cb64b193f94b43f4331117da28722111"
 
 
 def test_every_field_of_every_model_has_a_description() -> None:
@@ -56,11 +56,13 @@ def test_checked_in_defaults_cover_every_manifest_category_and_variable() -> Non
         "CECE -> ATM",
         "ATM phase2",
     ]
+    # No look-ahead and nothing kept on released buffers: a stream's reads leave no AMIO memory behind (CECE#202)
     assert defaults.cece_amio == gd.CeceAmio(
         worker_threads=1,
         staging_buffer_count=2,
         staging_buffer_capacity_bytes=4194304,
-        prefetch_depth=1,
+        prefetch_depth=0,
+        staging_max_idle_bytes=0,
     )
 
 
@@ -71,7 +73,23 @@ def test_amio_sizes_are_positive() -> None:
             staging_buffer_count=0,
             staging_buffer_capacity_bytes=1,
             prefetch_depth=1,
+            staging_max_idle_bytes=0,
         )
+
+
+def test_amio_look_ahead_and_idle_bound_ranges() -> None:
+    sizes = {
+        "worker_threads": 1,
+        "staging_buffer_count": 1,
+        "staging_buffer_capacity_bytes": 1,
+    }
+    # 0 records ahead is a depth; -1 is CECE's "keep all idle storage"
+    kept = gd.CeceAmio(**sizes, prefetch_depth=0, staging_max_idle_bytes=-1)
+    assert (kept.prefetch_depth, kept.staging_max_idle_bytes) == (0, -1)
+    with pytest.raises(pydantic.ValidationError, match="greater than or equal to 0"):
+        gd.CeceAmio(**sizes, prefetch_depth=-1, staging_max_idle_bytes=0)
+    with pytest.raises(pydantic.ValidationError, match="greater than or equal to -1"):
+        gd.CeceAmio(**sizes, prefetch_depth=0, staging_max_idle_bytes=-2)
 
 
 def test_checked_in_defaults_are_pinned() -> None:

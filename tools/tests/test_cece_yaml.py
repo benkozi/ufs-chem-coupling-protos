@@ -15,7 +15,8 @@ AMIO = gd.CeceAmio(
     worker_threads=1,
     staging_buffer_count=2,
     staging_buffer_capacity_bytes=4194304,
-    prefetch_depth=1,
+    prefetch_depth=0,
+    staging_max_idle_bytes=0,
 )
 
 
@@ -90,7 +91,9 @@ def test_yaml_quotes_the_boolean_looking_names(
     assert doc["driver"]["amio_worker_threads"] == 1
     assert doc["driver"]["amio_staging_buffer_count"] == 2
     assert doc["driver"]["amio_staging_buffer_capacity_bytes"] == 4194304
-    assert doc["driver"]["amio_prefetch_depth"] == 1
+    # and what AMIO holds between a stream's reads: no record read ahead, no storage on released buffers
+    assert doc["driver"]["amio_prefetch_depth"] == 0
+    assert doc["driver"]["amio_staging_max_idle_bytes"] == 0
 
 
 def test_an_unknown_cadence_cannot_be_mapped(manifest: mf.Manifest) -> None:
