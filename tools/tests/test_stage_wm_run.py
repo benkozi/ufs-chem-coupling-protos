@@ -4,6 +4,7 @@ import logging
 import shutil
 from pathlib import Path
 
+import pydantic
 import pytest
 import yaml
 
@@ -31,17 +32,14 @@ def _configured_logger() -> None:
 
 @pytest.fixture
 def inputs(tmp_path: Path) -> dict[str, Path]:
-    """A manifest, an ExtData directory and a streams directory, as the fixtures of a real run leave them."""
+    """A manifest and an ExtData directory, as the fixtures of a real run leave them."""
     data = tmp_path / "data"
     manifest = mf.default_manifest(resolution="C48", out_dir=data, command="test")
     manifest.to_yaml(data / "manifest.yaml")
     (data / "ExtData").mkdir()
-    streams = tmp_path / "gen" / "streams"
-    streams.mkdir(parents=True)
     return {
         "manifest": data / "manifest.yaml",
         "extdata": data / "ExtData",
-        "streams": streams,
         "out": tmp_path / "run",
     }
 
@@ -53,7 +51,6 @@ def request(inputs: dict[str, Path], **changes: object) -> sw.StageRequest:
             "out": inputs["out"],
             "manifest": inputs["manifest"],
             "extdata": inputs["extdata"],
-            "streams": inputs["streams"],
             "pets": 6,
             "prototype": "wm_catchem_cece_control",
             "data_root": REPO_ROOT,
@@ -72,8 +69,6 @@ def argv(inputs: dict[str, Path], *extra: str) -> list[str]:
         str(inputs["manifest"]),
         "--extdata",
         str(inputs["extdata"]),
-        "--streams",
-        str(inputs["streams"]),
         *extra,
     ]
 
@@ -87,7 +82,9 @@ def test_the_set_is_staged_unmodified(inputs: dict[str, Path]) -> None:
     assert (out / species.name).read_bytes() == (REPO_ROOT / species).read_bytes()
     assert (out / "ExtData").is_symlink()
     assert (out / "ExtData").resolve() == inputs["extdata"].resolve()
-    assert (out / "streams").resolve() == inputs["streams"].resolve()
+    # ExtData is the only link: CECE reads the daily files under it by their date-token pattern
+    assert [p.name for p in out.iterdir() if p.is_symlink()] == ["ExtData"]
+    assert not (out / "streams").exists()
     assert sw.differences(request(inputs)) == []
 
 
@@ -229,10 +226,10 @@ def test_an_unknown_placeholder_is_refused(
 def test_missing_inputs_are_refused_by_name(inputs: dict[str, Path]) -> None:
     with pytest.raises(sw.StageError, match=r"ExtData directory .* does not exist"):
         sw.stage(request(inputs, extdata=inputs["extdata"] / "nope"))
-    with pytest.raises(sw.StageError, match=r"streams directory .* does not exist"):
-        sw.stage(request(inputs, streams=inputs["streams"] / "nope"))
+    with pytest.raises(pydantic.ValidationError, match="streams"):
+        request(inputs, streams=inputs["extdata"])
     with pytest.raises(sw.StageError, match=r"cece\.yaml is not in the set"):
-        sw.stage(request(inputs, config_set=inputs["streams"]))
+        sw.stage(request(inputs, config_set=inputs["extdata"]))
 
 
 def test_cli_stages_and_verifies(

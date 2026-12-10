@@ -12,7 +12,7 @@ usage error (the PET rule, an invalid manifest, a category the defaults do not k
         --defaults tools/defaults/gen_configs_realistic.yaml --catchem-base-config <production config> --out <dir>
 
 The run-directory layout writes the set a weather-model test stages (issue #16): every path as the run
-directory sees it (`ExtData/...`, `streams/<window>` for a daily series, `./CATChem_species.yml`), no driver
+directory sees it (`ExtData/...`, a daily series as its date-token pattern, `./CATChem_species.yml`), no driver
 config of the prototype's and no record, a provenance comment on every file, and the same bytes on every run.
 `--from-defaults` builds the manifest from a checked-in parameter set, so no mock data is needed;
 `--catchem-base-config` patches a production science config in `processes.extemis` only.
@@ -39,7 +39,6 @@ from tools import driver_config as dc
 from tools import gen_defaults as gd
 from tools import log
 from tools import manifest as mf
-from tools import stream_window as sw
 from tools.manifest import Strict
 from tools.settings import LogLevel, get_settings
 
@@ -154,35 +153,18 @@ def omitted_pairs(
     return frozenset(pairs)
 
 
-def window_names(manifest: mf.Manifest) -> dict[str, Path]:
-    """Window file name -> the daily token template it joins (shared by the categories that name the template)."""
-    names: dict[str, Path] = {}
+def require_daily_files(manifest: mf.Manifest, data_root: Path) -> None:
+    """Every file a daily date-token pattern stands for in this run exists (CECE expands the pattern at run time)."""
     for template, categories in manifest.categories_by_file().items():
         first = manifest.categories[categories[0]]
         if first.cadence != "daily" or first.is_point_table:
             continue
-        name = sw.window_name(template)
-        if name in names:
-            raise UsageError(
-                f"daily templates {names[name]} and {template} would share the window file name {name!r}"
-            )
-        names[name] = template
-    return names
-
-
-def write_windows(
-    manifest: mf.Manifest, data_root: Path, out: Path
-) -> dict[Path, sw.WindowRecord]:
-    """One window file per daily template under <out>/streams/, by template."""
-    windows: dict[Path, sw.WindowRecord] = {}
-    for name, template in window_names(manifest).items():
-        first = manifest.categories[manifest.categories_by_file()[template][0]]
-        files = [cy.rooted(f, data_root) for f in first.files_for(manifest.clock)]
-        try:
-            windows[template] = sw.write_window(files, out / "streams" / name)
-        except sw.WindowError as exc:
-            raise UsageError(str(exc)) from exc
-    return windows
+        for file in first.files_for(manifest.clock):
+            path = cy.rooted(file, data_root)
+            if not path.is_file():
+                raise UsageError(
+                    f"daily file {path} does not exist (pattern {template}, categories {', '.join(categories)})"
+                )
 
 
 def generate(
@@ -235,13 +217,12 @@ def generate(
         "mapping": out / settings.catchem_mapping_filename,
         "driver": out / settings.driver_config_filename,
     }
-    windows = write_windows(manifest, data_root, out)
+    require_daily_files(manifest, data_root)
     cz.cece_config(
         manifest,
         data_root,
         defaults.cece_amio,
         omit,
-        windows={t: w.path for t, w in windows.items()},
         time_interpolation={
             name: c.time_interpolation for name, c in defaults.categories.items()
         },
@@ -285,7 +266,6 @@ def generate(
         pets=pets,
         regdecomp=regdecomp,
         outputs={p.name: p for p in paths.values()}
-        | {f"streams/{w.path.name}": w.path for w in windows.values()}
         | {settings.gen_record_filename: out / settings.gen_record_filename},
         command=command,
         generated_at=datetime.now(tz=UTC),
@@ -297,7 +277,6 @@ def generate(
 
 
 Layout = Literal["absolute", "run-dir"]
-WINDOW_DIR = Path("streams")
 
 
 def _display(path: Path) -> str:
@@ -403,10 +382,6 @@ def generate_run_dir(
         manifest,
         None,
         defaults.cece_amio,
-        windows={
-            template: WINDOW_DIR / name
-            for name, template in window_names(manifest).items()
-        },
         time_interpolation={
             name: c.time_interpolation for name, c in defaults.categories.items()
         },

@@ -142,9 +142,14 @@ def test_timing_rules_on_the_realistic_manifest(tmp_path: Path) -> None:
     manifest = realistic_manifest(tmp_path)
     clock = manifest.clock
     cats = manifest.categories
-    # daily series: a window file the generator writes, limit keeps a missing day loud
-    assert cz.stream_timing(cats["anthro1"], clock) == ("daily", "limit")
-    assert cz.stream_timing(cats["fire"], clock) == ("daily", "limit")
+    # daily series: the day before the run has no file (as on Ursa), so the first record is held until its time
+    assert cz.stream_timing(cats["anthro1"], clock) == ("daily", "extend")
+    assert cz.stream_timing(cats["fire"], clock) == ("daily", "extend")
+    # with a file on each side of the run every step is bracketed, and limit keeps a missing day loud
+    padded = clock.model_copy(update={"daily_days_before": 1, "daily_days_after": 1})
+    assert cz.stream_timing(cats["fire"], padded) == ("daily", "limit")
+    one_sided = clock.model_copy(update={"daily_days_before": 1, "daily_days_after": 0})
+    assert cz.stream_timing(cats["fire"], one_sided) == ("daily", "extend")
     # climatologies whose explicit axis lies outside the run wrap by year
     assert cz.stream_timing(cats["so2_aviation_lto"], clock) == ("monthly", "cycle")
     assert cz.stream_timing(cats["dms"], clock) == ("monthly", "cycle")
@@ -162,24 +167,29 @@ def test_timing_rules_on_the_analytic_manifest(manifest: mf.Manifest) -> None:
     assert cz.stream_timing(cats["dust"], manifest.clock) == ("series", "extend")
 
 
-def test_realistic_config_uses_window_files_and_skips_point_tables(
+def test_realistic_config_names_date_token_patterns_and_skips_point_tables(
     tmp_path: Path,
 ) -> None:
+    """A daily series is the manifest's token pattern as it stands: CECE expands it per step (ufs-community/CECE#205)."""
     manifest = realistic_manifest(tmp_path)
-    windows = {
-        manifest.categories["anthro1"].file: tmp_path / "gen/streams/CEDS.2019.emis.nc",
-        manifest.categories["fire"].file: tmp_path
-        / "gen/streams/qfed2.emis_so2.006.nc4",
-        manifest.categories["bio"].file: tmp_path
-        / "gen/streams/MEGAN.OFFLINE.BIOVOC.emis.nc",
-    }
-    config = cz.cece_config(manifest, data_root=tmp_path, amio=AMIO, windows=windows)
+    config = cz.cece_config(manifest, data_root=tmp_path, amio=AMIO)
     streams = {s.name: s for s in config.cece_data.streams}
     assert "volcano" not in streams
     assert len(streams) == 18
-    assert streams["anthro1"].file == str(tmp_path / "gen/streams/CEDS.2019.emis.nc")
+    extdata = tmp_path / "data/C48_realistic/ExtData"
+    assert streams["anthro1"].file == str(
+        extdata / "CEDS/v2019/%y4/CEDS.2019.emis.%y4%m2%d2.nc"
+    )
     assert streams["ship"].file == streams["anthro1"].file
-    assert streams["fire"].cadence == "daily"
+    assert streams["fire"].file == str(
+        extdata / "QFED/%y4/%m2/qfed2.emis_so2.006.%y4%m2%d2.nc4"
+    )
+    assert streams["bio"].file == str(
+        extdata
+        / "MEGAN_OFFLINE_BVOC/v2019-10/%y4/MEGAN.OFFLINE.BIOVOC.%y4.emis.%y4%m2%d2.nc"
+    )
+    assert {streams[n].cadence for n in ("anthro1", "fire", "bio")} == {"daily"}
+    assert {streams[n].taxmode for n in ("anthro1", "fire", "bio")} == {"extend"}
     assert streams["so2_aviation_lto"].taxmode == "cycle"
     assert streams["dust"].mapalgo == "nn"
     assert streams["dust"].file == str(
@@ -191,24 +201,13 @@ def test_realistic_config_uses_window_files_and_skips_point_tables(
     assert config.nuopc.export_fields["dms_conc"].units == "nmol l-1"
 
 
-def test_a_daily_category_without_a_window_file_is_an_error(tmp_path: Path) -> None:
-    manifest = realistic_manifest(tmp_path)
-    with pytest.raises(ValueError, match="window file"):
-        cz.cece_config(manifest, data_root=tmp_path, amio=AMIO)
-
-
 def test_time_interpolation_decides_the_time_algorithm(tmp_path: Path) -> None:
     """Issue #18 follow-up: CATChem holds a CEDS day and a GMI month (no time_interpolation), CECE must not blend them."""
     manifest = realistic_manifest(tmp_path)
-    windows = {
-        manifest.categories[c].file: tmp_path / f"{c}.nc"
-        for c in ("anthro1", "fire", "bio")
-    }
     config = cz.cece_config(
         manifest,
         data_root=tmp_path,
         amio=AMIO,
-        windows=windows,
         time_interpolation={"anthro1": "none", "gmi": "none", "fire": "linear"},
     )
     streams = {s.name: s for s in config.cece_data.streams}
@@ -223,11 +222,7 @@ def test_a_conservative_stream_without_file_bounds_declares_its_reconstruction(
 ) -> None:
     """CECE refuses conservative regridding from centres alone (ufs-community/CECE#124): a real-layout file has no bounds."""
     manifest = realistic_manifest(tmp_path)
-    windows = {
-        manifest.categories[name].file: tmp_path / f"gen/streams/{name}.nc"
-        for name in ("anthro1", "fire", "bio")
-    }
-    config = cz.cece_config(manifest, data_root=tmp_path, amio=AMIO, windows=windows)
+    config = cz.cece_config(manifest, data_root=tmp_path, amio=AMIO)
     streams = {s.name: s for s in config.cece_data.streams}
     for name, stream in streams.items():
         expected = "rectilinear_midpoint" if stream.mapalgo == "consd" else None

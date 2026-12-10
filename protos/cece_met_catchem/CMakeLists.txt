@@ -453,29 +453,37 @@ require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
   )
 
   # Stream timing, on CECE's per-step slice lines (logged when a stream's bracket changes), following CATChem's
-  # time_interpolation per category. Held (none -> tintalgo nearest): the CEDS window is read as record 2 (22
-  # March) at 06Z and as record 3 (23 March) from midnight on, never blended, which is what the production run
-  # opened; GMI is read as its March record. Blended (linear): CECE's time_label 'auto' centres a day-spaced
-  # record on its day (the MAPL/CATChem 12Z knots), so the QFED and MEGAN windows blend records 1 and 2 at 06Z
-  # and 2 and 3 from 12:12 on; the 2010 HTAP, 2011 DMS and 2022 FENGSHA climatologies are read by year wrap
-  # ("decoded axis", never the arithmetic fallback). The soil file, which now carries a 12-record time axis and
-  # a time-bearing sibling as the real one does, serves its timeless variables as one record.
+  # time_interpolation per category. The daily series are date-token patterns (ufs-community/CECE#205) over the
+  # files Ursa's ExtData holds: 22, 23 and 24 March, none for the 21st. Each daily file has one record, so CECE
+  # joins it with a neighbour's to place the step; time_label 'auto' centres a day-spaced record on its day (the
+  # MAPL/CATChem 12Z knots). Held (none -> tintalgo nearest): CEDS is the 22 March file's record at 06Z and the
+  # 23 March file's from midnight on, never blended, which is what the production run opened; GMI is read as its
+  # March record. Blended (linear): before the first knot (22 March 12Z) there is no earlier file, CECE says so
+  # once per stream and taxmode 'extend' holds the 22 March record; from 12:12 on QFED and MEGAN blend the 22
+  # and 23 March files. The 2010 HTAP, 2011 DMS and 2022 FENGSHA climatologies are read by year wrap ("decoded
+  # axis", never the arithmetic fallback). The soil file, which carries a 12-record time axis and a time-bearing
+  # sibling as the real one does, serves its timeless variables as one record.
   file(
     WRITE ${CMAKE_CURRENT_BINARY_DIR}/timing_cece_met_catchem_realistic.spec
     [=[
-require \[DRIVER\] Reading time slice 2/4 from '.*streams/CEDS\.2019\.emis\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-22T06:00:00
-require \[DRIVER\] Reading time slice 3/4 from '.*streams/CEDS\.2019\.emis\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-23T00:00:00
-forbid \[DRIVER\] Interpolating time slices .*streams/CEDS\.2019\.emis\.nc'
-require \[DRIVER\] Interpolating time slices 1 & 2/4 \(w=0\.75[0-9]*\) from '.*streams/qfed2\.emis_so2\.006\.nc4' for field 'fire_biomass' \(decoded axis, .*time=2021-03-22T06:00:00
-require \[DRIVER\] Interpolating time slices 2 & 3/4 .*streams/qfed2\.emis_so2\.006\.nc4' for field 'fire_biomass' \(decoded axis, .*time=2021-03-22T12:12:00
-require \[DRIVER\] Interpolating time slices 2 & 3/4 .*streams/MEGAN\.OFFLINE\.BIOVOC\.emis\.nc' for field 'bio_isoprene' \(decoded axis
-require \[DRIVER\] Interpolating time slices 3 & 4/12 .*htap-v2\.2\.emis_so2\.aviation_lto.*' for field 'so2_aviation_lto_so2_aviation' \(decoded axis
-require \[DRIVER\] Interpolating time slices 3 & 4/12 .*DMSclim_sfcconcentration.*' for field 'dms_conc' \(decoded axis
-require \[DRIVER\] Interpolating time slices 3 & 4/12 .*FENGSHA_New_Method_NESDISv1\.1_9km\.nc' for field 'fengsha_PC' \(decoded axis
-require \[DRIVER\] Reading time slice 4/14 from '.*A2_ACCMIP_gmic_MERRA.*' for field 'gmi_oh' \(decoded axis
+require \[DRIVER\] Reading time slice 1 from '.*ExtData/CEDS/v2019/2021/CEDS\.2019\.emis\.20210322\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-22T06:00:00
+require \[DRIVER\] Reading time slice 1 from '.*ExtData/CEDS/v2019/2021/CEDS\.2019\.emis\.20210323\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-23T00:00:00
+forbid \[DRIVER\] Interpolating time slices .*CEDS\.2019\.emis\.
+require \[DRIVER\] Reading time slice 1 from '.*ExtData/QFED/2021/03/qfed2\.emis_so2\.006\.20210322\.nc4' for field 'fire_biomass' \(decoded axis, time=2021-03-22T06:00:00
+require \[DRIVER\] Interpolating time slices 1 & 1 \(w=0\.008[0-9]*\) from '.*qfed2\.emis_so2\.006\.20210322\.nc4' and '.*qfed2\.emis_so2\.006\.20210323\.nc4' for field 'fire_biomass' \(decoded axis, .*time=2021-03-22T12:12:00
+require \[DRIVER\] Reading time slice 1 from '.*MEGAN\.OFFLINE\.BIOVOC\.2021\.emis\.20210322\.nc' for field 'bio_isoprene' \(decoded axis, time=2021-03-22T06:00:00
+require \[DRIVER\] Interpolating time slices 1 & 1 \(w=0\.008[0-9]*\) from '.*MEGAN\.OFFLINE\.BIOVOC\.2021\.emis\.20210322\.nc' and '.*MEGAN\.OFFLINE\.BIOVOC\.2021\.emis\.20210323\.nc' for field 'bio_isoprene' \(decoded axis, .*time=2021-03-22T12:12:00
+require \[DRIVER\] stream 'fire': no file for 2021-03-21T.* after expanding '.*qfed2\.emis_so2\.006\.%y4%m2%d2\.nc4' .*alone with taxmode 'extend'
+require \[DRIVER\] stream 'bio': no file for 2021-03-21T.* after expanding '.*MEGAN\.OFFLINE\.BIOVOC\.%y4\.emis\.%y4%m2%d2\.nc' .*alone with taxmode 'extend'
+forbid \[DRIVER\] .*no file for 2021-03-2[2-4]
+forbid gen/C48_realistic/streams/
+require \[DRIVER\] Interpolating time slices 3 & 4 .*htap-v2\.2\.emis_so2\.aviation_lto.*' for field 'so2_aviation_lto_so2_aviation' \(decoded axis
+require \[DRIVER\] Interpolating time slices 3 & 4 .*DMSclim_sfcconcentration.*' for field 'dms_conc' \(decoded axis
+require \[DRIVER\] Interpolating time slices 3 & 4 .*FENGSHA_New_Method_NESDISv1\.1_9km\.nc' for field 'fengsha_PC' \(decoded axis
+require \[DRIVER\] Reading time slice 4 from '.*A2_ACCMIP_gmic_MERRA.*' for field 'gmi_oh' \(decoded axis
 forbid \[DRIVER\] Interpolating time slices .*A2_ACCMIP_gmic_MERRA
-require \[DRIVER\] Reading time slice 1/1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_clayfrac' \(single record
-require \[DRIVER\] Reading time slice 1/1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_sep' \(single record
+require \[DRIVER\] Reading time slice 1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_clayfrac' \(single record
+require \[DRIVER\] Reading time slice 1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_sep' \(single record
 forbid degraded arithmetic
 forbid outside the coverage
 forbid DRIVER FATAL
@@ -549,8 +557,7 @@ grow MET: tracer so2 area-weighted sum ([-+0-9.E]+) at
   set(_run_wm ${CMAKE_CURRENT_BINARY_DIR}/run_wm_${_wm_set}_np6)
   set(_stage_wm ${UV_EXECUTABLE} run --no-sync python -m tools.stage_wm_run
       --set configs/wm/${_wm_set} --out ${_run_wm}
-      --manifest data/C48_realistic/manifest.yaml --extdata data/C48_realistic/ExtData
-      --streams ${PROJECT_BINARY_DIR}/gen/C48_realistic/streams)
+      --manifest data/C48_realistic/manifest.yaml --extdata data/C48_realistic/ExtData)
   add_test(NAME stage_wm_${_wm_set} COMMAND ${_stage_wm} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
   set_tests_properties(
     stage_wm_${_wm_set}

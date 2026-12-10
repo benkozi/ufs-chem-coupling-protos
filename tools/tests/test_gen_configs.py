@@ -457,7 +457,7 @@ def realistic_data(tmp_path: Path) -> Path:
     return path
 
 
-def test_realistic_set_generates_with_window_files(
+def test_realistic_set_generates_with_date_token_patterns(
     realistic_data: Path, tmp_path: Path
 ) -> None:
     out = tmp_path / "gen"
@@ -473,20 +473,22 @@ def test_realistic_set_generates_with_window_files(
         == 0
     )
     record = gc.GeneratedSet.from_yaml(out / "gen_configs_manifest.yaml")
-    windows = sorted(p.name for p in (out / "streams").iterdir())
-    assert windows == [
-        "CEDS.2019.emis.nc",
-        "MEGAN.OFFLINE.BIOVOC.emis.nc",
-        "qfed2.emis_so2.006.nc4",
-    ]
-    assert {k for k in record.outputs if k.startswith("streams/")} == {
-        f"streams/{w}" for w in windows
-    }
+    # no window files: CECE reads the daily files themselves, by the pattern
+    assert not (out / "streams").exists()
+    assert not any(k.startswith("streams/") for k in record.outputs)
+    assert len(record.outputs) == 7
     cece = yaml.safe_load((out / "cece.yaml").read_text())
     streams = {s["name"]: s for s in cece["cece_data"]["streams"]}
     assert len(streams) == 18
-    assert streams["anthro1"]["file"] == str(out / "streams" / "CEDS.2019.emis.nc")
-    assert streams["anthro1"]["taxmode"] == "limit"
+    extdata = tmp_path / "data/C48_realistic/ExtData"
+    assert streams["anthro1"]["file"] == str(
+        extdata / "CEDS/v2019/%y4/CEDS.2019.emis.%y4%m2%d2.nc"
+    )
+    assert streams["fire"]["file"] == str(
+        extdata / "QFED/%y4/%m2/qfed2.emis_so2.006.%y4%m2%d2.nc4"
+    )
+    assert streams["anthro1"]["taxmode"] == "extend"
+    assert streams["anthro1"]["cadence"] == "daily"
     assert streams["so2_aviation_lto"]["taxmode"] == "cycle"
     assert len(cece["nuopc"]["export_fields"]) == 33
     assert gc.validate_cece_file(out / "cece.yaml") == []
@@ -531,23 +533,15 @@ def test_a_missing_daily_file_is_a_usage_error(
     assert "20210324" in caplog.text
 
 
-def test_two_daily_templates_cannot_share_a_window_name(tmp_path: Path) -> None:
-    manifest = mf.default_manifest(
-        resolution="C48",
-        out_dir=Path("data/C48_realistic"),
-        command="test",
-        defaults_file=get_settings().realistic_defaults_file,
-    )
-    fire = manifest.categories["fire"]
-    twin = fire.model_copy(
-        update={
-            "file": Path(
-                "data/C48_realistic/ExtData/QFED_v2/%y4/%m2/qfed2.emis_so2.006.%y4%m2%d2.nc4"
-            )
-        }
-    )
-    doubled = manifest.model_copy(
-        update={"categories": manifest.categories | {"fire2": twin}}
-    )
-    with pytest.raises(gc.UsageError, match="share the window file name"):
-        gc.write_windows(doubled, tmp_path, tmp_path / "gen")
+def test_the_mock_daily_files_are_the_days_ursa_holds(realistic_data: Path) -> None:
+    """Three files per daily template (22, 23 and 24 March 2021), none for the day before the run."""
+    extdata = realistic_data.parent / "ExtData"
+    assert sorted(p.name for p in (extdata / "CEDS/v2019/2021").iterdir()) == [
+        f"CEDS.2019.emis.202103{day}.nc" for day in (22, 23, 24)
+    ]
+    assert sorted(p.name for p in (extdata / "QFED/2021/03").iterdir()) == [
+        f"qfed2.emis_so2.006.202103{day}.nc4" for day in (22, 23, 24)
+    ]
+    assert sorted(
+        p.name for p in (extdata / "MEGAN_OFFLINE_BVOC/v2019-10/2021").iterdir()
+    ) == [f"MEGAN.OFFLINE.BIOVOC.2021.emis.202103{day}.nc" for day in (22, 23, 24)]

@@ -51,9 +51,11 @@ SOURCE_SIGMA_DEG = 15.0
 # Scraped statistics are rounded to this many significant digits: a 17-digit float does not survive the YAML
 # formatter (yamlfix re-emits floats through ruyaml and moves the last digit), and the data do not carry it.
 SIGNIFICANT_DIGITS = 6
-# Daily series are written for the day before and after the run too (issue #18): CECE's linear blend needs a
-# record on each side of every step, and CATChem's own reader brackets [D-1, D] as well.
-REALISTIC_DAILY_PADDING_DAYS = 1
+# The daily files Ursa's ExtData holds for catchem_control (listed in the test's run directory on 2026-12-10):
+# CEDS, QFED and MEGAN for 22, 23 and 24 March 2021. The day after the run's last day is there, the day before
+# its first is not, so a step before the first day's record holds that record (CECE: taxmode extend).
+REALISTIC_DAILY_DAYS_BEFORE = 0
+REALISTIC_DAILY_DAYS_AFTER = 1
 
 
 def rounded(value: float) -> float:
@@ -432,7 +434,10 @@ def build(inputs: Inputs) -> mf.ManifestDefaults:
     return mf.ManifestDefaults(
         earth_radius_m=base.earth_radius_m,
         clock=base.clock.model_copy(
-            update={"daily_padding_days": REALISTIC_DAILY_PADDING_DAYS}
+            update={
+                "daily_days_before": REALISTIC_DAILY_DAYS_BEFORE,
+                "daily_days_after": REALISTIC_DAILY_DAYS_AFTER,
+            }
         ),
         grids=grids,
         land_mask=base.land_mask,

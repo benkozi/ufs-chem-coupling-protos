@@ -680,7 +680,7 @@ def test_timeless_static_file_and_real_level_values(tmp_path: Path) -> None:
         inv.write_category(wrong, "gmi", None)
 
 
-def test_daily_padding_writes_the_neighbouring_days(tmp_path: Path) -> None:
+def test_daily_days_write_the_neighbouring_days(tmp_path: Path) -> None:
     manifest = small_manifest(tmp_path)
     layout = mf.FileLayout(write_bounds_and_area=False, daily_record_hour=0.0)
     m = with_layout(
@@ -691,7 +691,11 @@ def test_daily_padding_writes_the_neighbouring_days(tmp_path: Path) -> None:
         layout=layout,
     )
     m = m.model_copy(
-        update={"clock": m.clock.model_copy(update={"daily_padding_days": 1})}
+        update={
+            "clock": m.clock.model_copy(
+                update={"daily_days_before": 1, "daily_days_after": 1}
+            )
+        }
     )
     totals = inv.generate_inventories(m).categories["fire"]
     assert [p.name for p in totals.files or []] == [

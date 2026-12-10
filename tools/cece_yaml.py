@@ -1,8 +1,10 @@
 """The CECE configuration the generator emits: the task-4 multi-tile form, every export nz deep.
 
-Stream timing (issue #18) follows each file's own time coordinate: a daily series is read from the window
-file the generator writes (CECE's cap path reads one file per stream, `cece_driver_facade.cpp` BuildStreamConfig)
-with `taxmode: limit`; a monthly file whose explicit axis does not bracket the run (the 2010 HTAP, 2011 DMS and
+Stream timing (issue #18) follows each file's own time coordinate: a daily series is named by its date-token
+pattern (`.../CEDS.2019.emis.%y4%m2%d2.nc`), which CECE expands from the simulation time and joins with the
+neighbouring day's file when a step needs it (ufs-community/CECE#205); its `taxmode` is `limit` when the set
+holds a file on each side of the run and `extend` when it does not, so that the first or last day's record is
+held as CATChem holds it; a monthly file whose explicit axis does not bracket the run (the 2010 HTAP, 2011 DMS and
 2022 FENGSHA climatologies) wraps by year with `taxmode: cycle`, a bracketing one (GMI, Dec 2020 to Jan 2022)
 keeps `limit`; a static file is one record (`series`/`extend`); a point table has no stream.
 
@@ -83,7 +85,9 @@ class StreamVariable(Strict):
 
 class Stream(Strict):
     name: str = Field(description="Stream name: the category.")
-    file: str = Field(description="Absolute inventory path.")
+    file: str = Field(
+        description="Inventory path (absolute, or as the run directory sees it); a daily series carries its %y4%m2%d2 date tokens, which CECE expands."
+    )
     cadence: StreamCadence = Field(
         description="series (hourly and static files), daily (one file per day) or monthly."
     )
@@ -91,7 +95,7 @@ class Stream(Strict):
         description="linear blends the two bracketing records; nearest holds one (CATChem's time_interpolation none: with CECE's time_label auto a midnight-stamped daily record is held for its day)."
     )
     taxmode: TaxMode = Field(
-        description="limit (fail outside the axis), extend (a single static record) or cycle (a climatology read by year wrap)."
+        description="limit (fail outside the axis), extend (a single static record, or a daily series without a file on each side of the run) or cycle (a climatology read by year wrap)."
     )
     mapalgo: str = Field(
         description="The manifest's cece_mapalgo (consd, bilinear, passthrough)."
@@ -181,7 +185,10 @@ def stream_timing(
     if cadence == "hourly":
         return "series", "limit"
     if cadence == "daily":
-        return "daily", "limit"
+        # CECE joins a day's file with the neighbour a step needs. With no file for the day before the run or
+        # the day after it, the step falls outside the one file there is: limit refuses it, extend holds the record.
+        bracketed = clock.daily_days_before > 0 and clock.daily_days_after > 0
+        return "daily", "limit" if bracketed else "extend"
     if cadence == "monthly":
         axis = category.layout.time_axis if category.layout is not None else None
         if axis is not None and not axis_brackets(axis, clock):
@@ -192,25 +199,13 @@ def stream_timing(
     raise ValueError(f"unknown cadence {cadence!r}")
 
 
-def stream_file(
-    name: str,
-    category: mf.Category,
-    data_root: Path | None,
-    windows: Mapping[Path, Path],
-) -> Path:
-    """The one file CECE reads for the category: the generator's window file for a daily series, else the inventory.
+def stream_file(category: mf.Category, data_root: Path | None) -> Path:
+    """The file CECE reads for the category: the inventory, or a daily series' date-token pattern as it stands.
 
     Without a data root the manifest's path is written as it is (the run-directory layout, where the paths are
     already relative to the directory CECE runs in).
     """
-    if category.cadence != "daily":
-        return category.file if data_root is None else rooted(category.file, data_root)
-    window = windows.get(category.file)
-    if window is None:
-        raise ValueError(
-            f"daily category {name!r} has no window file for {category.file} (CECE reads one file per stream)"
-        )
-    return window
+    return category.file if data_root is None else rooted(category.file, data_root)
 
 
 def cece_config(
@@ -218,15 +213,13 @@ def cece_config(
     data_root: Path | None,
     amio: gd.CeceAmio,
     omit: frozenset[tuple[str, str]] = frozenset(),
-    windows: Mapping[Path, Path] | None = None,
     time_interpolation: Mapping[str, gd.TimeInterpolation] | None = None,
 ) -> CeceConfig:
     """The CECE YAML for the manifest; `omit` (category, variable) pairs are neither read nor exported.
 
     `omit` exists for the unconnected-import failure case (gen_configs --cece-omit): CATChem still advertises
     the field, CECE does not provide it. A category with every variable omitted has no stream, nor has a point
-    table. `windows` maps a daily category's token template to the window file the generator wrote;
-    `time_interpolation` maps a category to CATChem's linear or none (default linear).
+    table. `time_interpolation` maps a category to CATChem's linear or none (default linear).
     """
     interpolation = time_interpolation or {}
     nz = manifest.clock.n_levels
@@ -252,7 +245,7 @@ def cece_config(
         streams.append(
             Stream(
                 name=name,
-                file=str(stream_file(name, category, data_root, windows or {})),
+                file=str(stream_file(category, data_root)),
                 cadence=stream_cadence,
                 tintalgo="nearest" if interpolation.get(name) == "none" else "linear",
                 taxmode=taxmode,

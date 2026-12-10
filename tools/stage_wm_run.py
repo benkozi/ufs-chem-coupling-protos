@@ -1,11 +1,10 @@
 """Stage a run directory for a checked-in weather-model configuration set, the way a regression test would.
 
     uv run python -m tools.stage_wm_run --set configs/wm/catchem_cece_control --out <run directory> \\
-        --manifest data/C48_realistic/manifest.yaml --extdata data/C48_realistic/ExtData \\
-        --streams build/gen/C48_realistic/streams
+        --manifest data/C48_realistic/manifest.yaml --extdata data/C48_realistic/ExtData
 
-The set's YAML files are copied unmodified, CATChem's species file is copied from the submodule, `ExtData` and
-`streams` are linked, the field dictionary is the prototype's base dictionary with the set's fragment appended
+The set's YAML files are copied unmodified, CATChem's species file is copied from the submodule, `ExtData` is
+linked (CECE reads the daily files under it by their date-token pattern), the field dictionary is the prototype's base dictionary with the set's fragment appended
 (as the weather model appends it to fd_ufs.yaml), and the driver configuration is the set's template with its
 `@[...]` placeholders filled, followed by a delimited block of the keys only the prototype driver reads. The
 path keys of the generated configurations are left out: the driver defaults to the run-directory names.
@@ -38,7 +37,7 @@ logger = log.get_logger("stage_wm_run")
 DELIMITER = "# ---- prototype-only keys (tools/stage_wm_run.py); everything above is the filled weather-model template ----\n"
 PLACEHOLDER = re.compile(r"@\[([A-Za-z0-9_]+)\]")
 DICTIONARY_NAME = "fd.yaml"
-LINKS = ("ExtData", "streams")
+LINKS = ("ExtData",)
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -59,9 +58,8 @@ class StageRequest(Strict):
     manifest: Path = Field(
         description="The mock-data manifest the prototype driver reads (clock, fix files, analytic meteorology)."
     )
-    extdata: Path = Field(description="The ExtData directory the run directory links.")
-    streams: Path = Field(
-        description="The directory of the per-run window files (gen_configs writes them) the run directory links."
+    extdata: Path = Field(
+        description="The ExtData directory the run directory links; CECE reads the daily files under it by their date-token pattern."
     )
     pets: int = Field(description="PET count; every component runs on all PETs.", gt=0)
     prototype: str = Field(
@@ -95,7 +93,7 @@ class StageRequest(Strict):
 
     @property
     def links(self) -> dict[str, Path]:
-        return dict(zip(LINKS, (self.extdata, self.streams), strict=True))
+        return dict(zip(LINKS, (self.extdata,), strict=True))
 
 
 def placeholder_values(pets: int, step_seconds: int) -> dict[str, str]:
@@ -266,12 +264,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="the ExtData directory to link, e.g. data/C48_realistic/ExtData",
     )
     parser.add_argument(
-        "--streams",
-        required=True,
-        type=Path,
-        help="the window-file directory to link, e.g. build/gen/C48_realistic/streams",
-    )
-    parser.add_argument(
         "--pets",
         type=int,
         default=settings.n_tiles,
@@ -311,7 +303,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             out=args.out,
             manifest=args.manifest,
             extdata=args.extdata,
-            streams=args.streams,
             pets=args.pets,
             prototype=args.prototype or f"wm_{args.config_set.resolve().name}",
             data_root=(args.data_root or Path.cwd()).resolve(),

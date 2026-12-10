@@ -90,8 +90,8 @@ set_tests_properties(
 )
 
 # Issue #18: the realistic set (CATChem's production categories, tools/defaults/gen_configs_realistic.yaml) from
-# the realistic C48 manifest; the generator also writes the per-run window files of the daily series under
-# build/gen/C48_realistic/streams (CECE reads one file per stream). Registered only with the realistic defaults.
+# the realistic C48 manifest; a daily series is named by its date-token pattern, which CECE expands
+# (ufs-community/CECE#205), so the generator writes no data. Registered only with the realistic defaults.
 if(EXISTS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest_realistic.yaml)
   set(GEN_DIR_REALISTIC ${PROJECT_BINARY_DIR}/gen/C48_realistic)
   add_test(

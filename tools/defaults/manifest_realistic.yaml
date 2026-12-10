@@ -4,7 +4,8 @@ clock:
   duration_hours: 24
   step_seconds: 720
   n_levels: 127
-  daily_padding_days: 1
+  daily_days_before: 0
+  daily_days_after: 1
 grids:
   inventory:
     dlon: 1.0

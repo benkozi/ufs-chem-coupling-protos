@@ -62,7 +62,7 @@ def wm_set(tmp_path: Path) -> Path:
 
 
 def test_the_set_is_six_files_and_nothing_else(wm_set: Path) -> None:
-    # no esm.configure, no generation record (time stamp, absolute paths), no window files
+    # no esm.configure, no generation record (time stamp, absolute paths)
     assert sorted(p.name for p in wm_set.iterdir()) == sorted(SET_NAMES)
 
 
@@ -100,9 +100,20 @@ def test_cece_paths_are_the_run_directorys(wm_set: Path) -> None:
     assert streams["so2_aviation_lto"]["file"] == (
         "ExtData/PIESA/sfc/HTAP/v2.2/htap-v2.2.emis_so2.aviation_lto.x3600_y1800_t12.2010.nc4"
     )
-    # a daily series is the window file the run directory stages (until CECE expands date tokens)
-    assert streams["anthro1"]["file"] == "streams/CEDS.2019.emis.nc"
-    assert streams["fire"]["file"] == "streams/qfed2.emis_so2.006.nc4"
+    # a daily series is the date-token pattern under the same link; CECE expands it (ufs-community/CECE#205)
+    ceds = "ExtData/CEDS/v2019/%y4/CEDS.2019.emis.%y4%m2%d2.nc"
+    assert {streams[n]["file"] for n in ("anthro1", "anthro2", "ship")} == {ceds}
+    assert streams["fire"]["file"] == (
+        "ExtData/QFED/%y4/%m2/qfed2.emis_so2.006.%y4%m2%d2.nc4"
+    )
+    assert streams["bio"]["file"] == (
+        "ExtData/MEGAN_OFFLINE_BVOC/v2019-10/%y4/MEGAN.OFFLINE.BIOVOC.%y4.emis.%y4%m2%d2.nc"
+    )
+    assert not any(s["file"].startswith("streams/") for s in streams.values())
+    # Ursa's ExtData has no file for the day before the run: the first record is held, not refused
+    dated = ("anthro1", "anthro2", "ship", "fire", "bio")
+    assert {streams[n]["taxmode"] for n in dated} == {"extend"}
+    assert {streams[n]["cadence"] for n in dated} == {"daily"}
     assert all(not Path(s["file"]).is_absolute() for s in streams.values())
     assert streams["anthro1"]["tintalgo"] == "nearest"
     assert streams["fire"]["tintalgo"] == "linear"
