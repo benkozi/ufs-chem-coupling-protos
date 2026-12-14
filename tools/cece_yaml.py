@@ -186,7 +186,8 @@ def stream_timing(
         return "series", "limit"
     if cadence == "daily":
         # CECE joins a day's file with the neighbour a step needs. With no file for the day before the run or
-        # the day after it, the step falls outside the one file there is: limit refuses it, extend holds the record.
+        # the day after it, the step falls outside the one file there is: extend holds the record, limit refuses
+        # the step (ufs-community/CECE#205 from 21d469f on; before it a lone one-record file was not checked).
         bracketed = clock.daily_days_before > 0 and clock.daily_days_after > 0
         return "daily", "limit" if bracketed else "extend"
     if cadence == "monthly":
