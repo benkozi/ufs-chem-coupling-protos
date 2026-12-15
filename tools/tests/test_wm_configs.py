@@ -147,6 +147,69 @@ def test_the_science_config_is_production_with_extemis_replaced(wm_set: Path) ->
     assert all("source_file" not in block for block in gridded.values())
 
 
+# Keys of a production extemis category that the import path does not need to repeat: the file path's own
+# (CECE reads, regrids and interpolates the inventory), the category's diagnostics, and the point table's stack
+# variables (the point and volcano categories are written off).
+FILE_PATH_ONLY_KEYS = frozenset(
+    {
+        "source_file",
+        "format",
+        "regrid_method",
+        "time_interpolation",
+        "lat_name",
+        "lon_name",
+        "diagnostics",
+        "diag_list",
+        "stack_diameter",
+        "stack_height",
+        "stack_temperature",
+        "stack_velocity",
+    }
+)
+# catchem_emis_mod's default for a key absent from a category: a production value equal to it needs no copy.
+READER_DEFAULTS = {"topfraction": -1.0}
+
+
+def test_every_import_path_setting_of_production_is_kept(wm_set: Path) -> None:
+    # a production key the generator drops changes the science silently: diurnal_bb and use_oc_fbb on fire,
+    # dropped before, moved the biomass-burning emissions to a flat rate and BC and OC with them
+    production = yaml.safe_load(BASE_CONFIG.read_text())["processes"]["extemis"]
+    ours = yaml.safe_load((wm_set / "CATChem_new_config.yml").read_text())["processes"][
+        "extemis"
+    ]
+    dropped = []
+    for name, block in production.items():
+        if not isinstance(block, dict) or ours[name] == {
+            "activate": False,
+            "gridded": False,
+        }:
+            continue
+        for key, value in block.items():
+            if (
+                key in FILE_PATH_ONLY_KEYS
+                or ours[name].get(key, READER_DEFAULTS.get(key)) == value
+            ):
+                continue
+            dropped.append((name, key, value, ours[name].get(key)))
+    assert dropped == []
+
+
+def test_fire_keeps_its_diurnal_cycle_and_organic_carbon_factor(wm_set: Path) -> None:
+    fire = yaml.safe_load((wm_set / "CATChem_new_config.yml").read_text())["processes"][
+        "extemis"
+    ]["fire"]
+    assert fire["diurnal_bb"] is True
+    assert fire["use_oc_fbb"] is True
+    # every other category leaves both off, as production does, by omitting them (the reader's default)
+    others = yaml.safe_load((wm_set / "CATChem_new_config.yml").read_text())[
+        "processes"
+    ]["extemis"]
+    for name, block in others.items():
+        if name != "fire" and isinstance(block, dict):
+            assert "diurnal_bb" not in block, name
+            assert "use_oc_fbb" not in block, name
+
+
 def test_the_emission_map_is_the_production_map(wm_set: Path) -> None:
     production = yaml.safe_load(PRODUCTION_MAP.read_text())
     ours = yaml.safe_load((wm_set / "CATChem_emission.yml").read_text())

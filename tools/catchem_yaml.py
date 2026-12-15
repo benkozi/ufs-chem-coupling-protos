@@ -363,6 +363,14 @@ class ExtemisCategory(Strict):
     plume_rise: str | None = Field(
         default=None, description="Plume-rise scheme, omitted when none."
     )
+    diurnal_bb: bool | None = Field(
+        default=None,
+        description="Biomass-burning diurnal cycle on the flux; omitted when off (the reader's default).",
+    )
+    use_oc_fbb: bool | None = Field(
+        default=None,
+        description="Biomass-burning factor on organic and brown carbon; omitted when off (the reader's default).",
+    )
     apply_method: gd.ApplyMethod = Field(
         description="add (flux) or replace (concentration or met input)."
     )
@@ -504,6 +512,8 @@ def extemis_block(
             regrid_method=category.regrid_method,
             vertical_dist=cat_defaults.vertical_dist,
             plume_rise=cat_defaults.plume_rise,
+            diurnal_bb=cat_defaults.diurnal_bb or None,
+            use_oc_fbb=cat_defaults.use_oc_fbb or None,
             apply_method=cat_defaults.apply_method,
             # the import copy flips a 3-D field when set (catchem_emis_copy_imports): a top-down file needs it
             reverse_vertical=category.level_order == "top_down",

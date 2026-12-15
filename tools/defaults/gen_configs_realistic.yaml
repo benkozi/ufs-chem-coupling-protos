@@ -1,7 +1,8 @@
 # Parameter set of the config generator (tools/gen_configs.py) for the realistic profile (issue  # 18): CATChem's
 # production categories of tests/Configs/Default/CATChem_new_config.yml (apply_method, vertical_dist, plume_rise,
-# scale_factor) and the production emission map of CATChem_emission.yml (the fan-out of fire's biomass, SO2 to so2
-# and so4, the MET_* targets of the FENGSHA inputs), for the manifest tools/defaults/manifest_realistic.yaml.
+# diurnal_bb, use_oc_fbb, scale_factor) and the production emission map of CATChem_emission.yml (the fan-out of
+# fire's biomass, SO2 to so2 and so4, the MET_* targets of the FENGSHA inputs), for the manifest
+# tools/defaults/manifest_realistic.yaml.
 # Select with `gen_configs --defaults tools/defaults/gen_configs_realistic.yaml` (or PROTOS_GEN_DEFAULTS). The
 # shared keys (prototype, verbosity, processes, diagnostics, run_sequence, cece_amio) must equal the analytic
 # file's (a test checks); `prototype` is also the esmApp pass line and the ESMF log prefix the CTest specs match.
@@ -327,6 +328,9 @@ categories:
     apply_method: add
     vertical_dist: Ppbl
     plume_rise: sofiev
+    # the production config's two biomass-burning switches; CATChem applies both after the import
+    diurnal_bb: true
+    use_oc_fbb: true
     scale_factor: 0.7778
     variables:
       biomass:

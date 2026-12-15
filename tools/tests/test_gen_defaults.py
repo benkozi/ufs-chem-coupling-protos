@@ -17,8 +17,9 @@ from tools.settings import get_settings
 # hosted_imports anthro/SO2, `CECE -> MET` in run_sequence, catchem_units, diagnostics off, Verbosity low; the
 # performance task cece_amio; issue #18 the model defaults scale_factor, inactive and time_interpolation, the file unchanged;
 # issue #16 the labels ATM and CHM and the weather model's two-phase order in run_sequence, and the
-# model field wm_driver, null here; CECE#202 cece_amio prefetch_depth 0 and the new staging_max_idle_bytes 0).
-GEN_DEFAULTS_DIGEST = "3ff554c6f0eb18463814f86fd7ec0be8cb64b193f94b43f4331117da28722111"
+# model field wm_driver, null here; CECE#202 cece_amio prefetch_depth 0 and the new staging_max_idle_bytes 0;
+# the category fields diurnal_bb and use_oc_fbb, false here, the file unchanged).
+GEN_DEFAULTS_DIGEST = "3e591ec400d1a6cd84618ee4e61545698cce1f82806fd663d020ae27b927f762"
 
 
 def test_every_field_of_every_model_has_a_description() -> None:

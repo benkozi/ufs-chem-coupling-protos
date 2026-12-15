@@ -50,6 +50,16 @@ class CategoryDefaults(Strict):
         default=None,
         description="CATChem plume_rise scheme of the category, or null for none.",
     )
+    diurnal_bb: bool = Field(
+        default=False,
+        description="CATChem diurnal_bb: scale the category's daily-mean flux by the biomass-burning local-time cycle "
+        "(the production config sets it on fire); CATChem applies it after the import, so CECE delivers the daily mean.",
+    )
+    use_oc_fbb: bool = Field(
+        default=False,
+        description="CATChem use_oc_fbb: apply the humidity-dependent biomass-burning factor to organic and brown "
+        "carbon (the production config sets it on fire).",
+    )
     diagnostics: bool = Field(
         default=False, description="CATChem per-category diagnostics switch."
     )

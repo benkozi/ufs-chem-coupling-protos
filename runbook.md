@@ -1805,3 +1805,22 @@ One WARNING per daily stream, five in all, at the first step: `stream 'fire': no
 ### Not run
 
 The mock daily files carry `hours since <day> 00:00:00` and a `standard` calendar for all three series. The real ones differ: CEDS and MEGAN have `hours since <day> 00:00:00 GMT` with `gregorian`, QFED has `minutes since <day> 12:00:00` as `int32` with no calendar. CECE's reader takes each of these by its source (`cece_calendar.cpp`: the `GMT` suffix and minutes; `cece_time_indexing.cpp` `read_time_axis`: integer values), but CECE has not read the real files; the run on Ursa is the first. CECE under oneAPI and the weather model itself were not run here.
+
+## 23. Fire's diurnal cycle on the import path (2026-12-15)
+
+`catchem_control` with CECE (`feature/cece-nuopc`) was compared on Ursa with a baseline from ufs-weather-model develop and CATChem develop (`af0232e`, no CECE). BC and OC differed by up to twice the baseline's largest value: higher over the Americas and Africa, lower over India, mainland Southeast Asia and northern Australia. The generated `CATChem_new_config.yml` had dropped two keys of the production `fire` block, `diurnal_bb: true` and `use_oc_fbb: true`, so fire emissions went in at their daily mean around the clock. At the 06 UTC start, the production diurnal factor is 0.03 over the Americas and West Africa (night) and 3.9 to 4.7 over India and Southeast Asia (midday), which matches the sign of every regional difference. CATChem reads both keys per category on either source, after the import, so CECE needs no change: it delivers the daily mean, as the file path reads it.
+
+### What changed
+
+| Change | Why |
+| --- | --- |
+| `tools/gen_defaults.py` `CategoryDefaults`: `diurnal_bb` and `use_oc_fbb`, default false | the generator had no field for them, so they could not be written |
+| `tools/catchem_yaml.py` `ExtemisCategory` and `extemis_block`: both keys, written only when on (absent is the reader's false) | the other categories, and the analytic set, stay byte for byte as they were |
+| `tools/defaults/gen_configs_realistic.yaml`: `fire` sets both | as the production config does |
+| `configs/wm/catchem_cece_control/CATChem_new_config.yml`, and its copy `extern/CATChem/tests/Configs/CECE/CATChem_new_config.yml`: two lines in `fire` | regenerated with the command of `update_wm_configs_catchem_cece_control` |
+| `tools/tests/test_wm_configs.py`: every key of a production `extemis` category is in the generated block with the same value, except the file path's own keys, the diagnostics and the point table's stack variables, or equals the reader's default (`topfraction: -1.0`) | a dropped key changes the science silently; this found exactly the two keys and nothing else |
+| `tools/tests/test_gen_defaults.py`: the digest pin of the analytic defaults | the model has two more fields; the file is unchanged |
+
+### Not run
+
+The weather-model test with the regenerated config. It needs the CATChem change committed, the weather model's CATChem pin moved, and `catchem_control` rerun on Ursa against the same baseline.
