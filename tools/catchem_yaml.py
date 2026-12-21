@@ -9,6 +9,7 @@ time interpolation: CECE did both; CATChem opens no emission file) and keeps poi
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -155,9 +156,19 @@ def merged_mapping(
     base: FieldMapping, manifest: mf.Manifest, *, advertise: bool = True
 ) -> FieldMapping:
     """The base mapping without its emission entries, plus the manifest's; idempotent."""
-    kept = [e for e in base.import_fields if not is_emission_entry(e)]
+    kept = without_emission_entries(base)
+    return kept.model_copy(
+        update={
+            "import_fields": kept.import_fields
+            + emission_entries(manifest, advertise=advertise)
+        }
+    )
+
+
+def without_emission_entries(base: FieldMapping) -> FieldMapping:
+    """The base mapping with no emission entry: what a run without external emissions imports and exports."""
     return FieldMapping(
-        import_fields=kept + emission_entries(manifest, advertise=advertise),
+        import_fields=[e for e in base.import_fields if not is_emission_entry(e)],
         export_fields=list(base.export_fields),
     )
 
@@ -272,10 +283,12 @@ class Simulation(Strict):
     )
     end_date: str = Field(description="End as YYYYMMDD HHMM (informational).")
     species_filename: str = Field(
-        description="The species file: an absolute path, or ./<name> in the run-directory layout."
+        description="The species file, ./<name> in the run directory."
     )
-    emission_filename: str = Field(
-        description="The emission map: an absolute path, or ./<name> in the run-directory layout."
+    emission_filename: str | None = Field(
+        default=None,
+        description="The emission map, ./<name> in the run directory; left out when extemis is off (CATChem "
+        "reads the map only for an active extemis).",
     )
     verbose: Verbose = Field(description="Verbose logging switch.")
 
@@ -407,7 +420,14 @@ class Extemis(Strict):
     )
     point: PointCategory = Field(description="The point category, always off.")
 
+    @property
+    def is_off(self) -> bool:
+        """Switched off with nothing configured: written as `activate: false` alone."""
+        return not (self.activate or self.categories or self.inactive)
+
     def to_mapping(self) -> dict[str, object]:
+        if self.is_off:
+            return {"activate": False}
         doc: dict[str, object] = {
             "activate": self.activate,
             "global_diagnostics": self.global_diagnostics,
@@ -458,7 +478,7 @@ class ScienceConfig(Strict):
     processes: Processes = Field(description="Process configuration.")
 
     def to_mapping(self) -> dict[str, object]:
-        doc = self.model_dump(mode="json", exclude={"processes"})
+        doc = self.model_dump(mode="json", exclude={"processes"}, exclude_none=True)
         doc["processes"] = {
             "seasalt": self.processes.seasalt.model_dump(mode="json"),
             "extemis": self.processes.extemis.to_mapping(),
@@ -499,8 +519,11 @@ def extemis_block(
         if _is_inactive(name, category, cat_defaults):
             inactive[name] = PointCategory()
             continue
+        # without a data root the manifest's path stands as it is: the run directory's own (cece_yaml.stream_file)
         source = (
-            str(rooted(category.file, data_root or Path.cwd()))
+            str(
+                category.file if data_root is None else rooted(category.file, data_root)
+            )
             if source_files
             else None
         )
@@ -529,27 +552,45 @@ def extemis_block(
     )
 
 
+def extemis_off() -> Extemis:
+    """`processes.extemis` of a run without external emissions: `activate: false` and nothing else."""
+    return Extemis(
+        activate=False,
+        global_diagnostics=True,
+        categories={},
+        point=PointCategory(),
+    )
+
+
 def science_config(
     manifest: mf.Manifest,
     defaults: gd.GenDefaults,
     *,
+    name: str,
     species_file: Path | str,
-    emission_file: Path | str,
-    source_files: bool = False,
-    data_root: Path | None = None,
+    emission_file: Path | str | None,
+    seasalt: bool = True,
+    extemis: Extemis | None = None,
+    diagnostics: bool | None = None,
 ) -> ScienceConfig:
-    """The prototype's science config for the manifest: the defaults' processes plus `extemis_block`.
+    """The prototype's reduced science config for the manifest: sea salt and the external emissions.
 
-    The two file names are written as given: absolute paths for a prototype run, `./<name>` for the
-    run-directory layout.
+    `seasalt` and `extemis.activate` are the rung's pathways (nuopc is on); `extemis` defaults to the
+    import-fed `extemis_block`. `diagnostics` overrides the defaults' NetCDF output switch. The file names
+    are written as given (`./<name>`, the run directory's); no emission map is named without one.
     """
+    if extemis is None:
+        extemis = extemis_block(manifest, defaults)
+    output = defaults.diagnostics.model_dump()
+    if diagnostics is not None:
+        output["enabled"] = diagnostics
     return ScienceConfig(
         simulation=Simulation(
-            name=defaults.prototype,
+            name=name,
             start_date=manifest.clock.start.strftime("%Y%m%d %H%M"),
             end_date=manifest.clock.end.strftime("%Y%m%d %H%M"),
             species_filename=str(species_file),
-            emission_filename=str(emission_file),
+            emission_filename=None if emission_file is None else str(emission_file),
             verbose=Verbose(activate=False),
         ),
         grid=GridLevels(number_of_levels=manifest.clock.n_levels),
@@ -558,34 +599,32 @@ def science_config(
             chemistry_timestep_in_s=manifest.clock.step_seconds,
         ),
         diagnostics=Diagnostics(
-            output=DiagnosticsOutput(**defaults.diagnostics.model_dump()),
+            output=DiagnosticsOutput(**output),
             collection=DiagnosticsCollection(enabled=False),
         ),
         run_phases={
             "proto": RunPhase(
-                description="The prototype's processes; external emissions arrive as NUOPC imports from CECE.",
-                processes=list(defaults.processes),
+                description="The prototype's processes; external emissions arrive as NUOPC imports from CECE."
+                if extemis.activate
+                else "The prototype's processes; no external emissions.",
+                # extemis is not a run-phase process: the cap applies the emissions itself (CATChem's default
+                # config lists seven of its eight processes the same way)
+                processes=["seasalt"] if seasalt else [],
             )
         },
         processes=Processes(
             seasalt=SeasaltProcess(
-                activate="seasalt" in defaults.processes,
+                activate=seasalt,
                 diagnostics=False,
                 scheme=defaults.seasalt_scheme,
             ),
-            extemis=extemis_block(
-                manifest, defaults, source_files=source_files, data_root=data_root
-            ),
+            extemis=extemis,
         ),
     )
 
 
-def patched_science_config(base: Path, extemis: Extemis) -> dict[str, object]:
-    """A CATChem science config (the production file) with `processes.extemis` replaced and nothing else touched.
-
-    Key order is the base file's; its comments are lost (PyYAML). This is the file a weather-model test runs:
-    every process and diagnostic as in production, the emission inputs taken from NUOPC imports.
-    """
+def _base_document(base: Path) -> tuple[dict[str, object], dict[str, object]]:
+    """A base science config and its `processes:` mapping."""
     try:
         loaded: object = yaml.safe_load(base.read_text())
     except (OSError, yaml.YAMLError) as exc:
@@ -596,8 +635,29 @@ def patched_science_config(base: Path, extemis: Extemis) -> dict[str, object]:
         raise ConfigError(
             f"base science config {base} has no processes.extemis block to replace"
         )
-    doc["processes"] = {
-        name: extemis.to_mapping() if name == "extemis" else block
-        for name, block in processes.items()
-    }
+    return doc, processes
+
+
+def base_processes(base: Path) -> list[str]:
+    """The processes a base science config configures, in file order."""
+    return list(_base_document(base)[1])
+
+
+def patched_science_config(
+    base: Path, extemis: Extemis, activate: Mapping[str, bool] | None = None
+) -> dict[str, object]:
+    """A CATChem science config (the production file) with `processes.extemis` replaced and the `activate` flags set.
+
+    `activate` maps a process to its switch (the rung's pathways); a process it does not name keeps the base
+    file's. Key order is the base file's; its comments are lost (PyYAML). This is the file a weather-model test
+    runs: every process and diagnostic as in production, the emission inputs taken from NUOPC imports.
+    """
+    doc, processes = _base_document(base)
+    patched: dict[str, object] = {}
+    for name, block in processes.items():
+        block = extemis.to_mapping() if name == "extemis" else block
+        if name in (activate or {}) and isinstance(block, dict):
+            block = block | {"activate": (activate or {})[name]}
+        patched[name] = block
+    doc["processes"] = patched
     return doc

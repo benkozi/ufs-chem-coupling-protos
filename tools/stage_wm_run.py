@@ -1,15 +1,19 @@
-"""Stage a run directory for a checked-in weather-model configuration set, the way a regression test would.
+"""Stage a run directory for one rung's configuration set, the way a weather-model regression test would.
 
-    uv run python -m tools.stage_wm_run --set configs/wm/catchem_cece_control --out <run directory> \\
-        --manifest data/C48_realistic/manifest.yaml --extdata data/C48_realistic/ExtData
+    uv run python -m tools.stage_wm_run --rung catchem_cece_control --set configs/wm/catchem_cece_control \\
+        --out <run directory> --manifest data/C48_realistic/manifest.yaml
 
-The set's YAML files are copied unmodified, CATChem's species file is copied from the submodule, `ExtData` is
-linked (CECE reads the daily files under it by their date-token pattern), the field dictionary is the prototype's base dictionary with the set's fragment appended
-(as the weather model appends it to fd_ufs.yaml), and the driver configuration is the set's template with its
-`@[...]` placeholders filled, followed by a delimited block of the keys only the prototype driver reads. The
-path keys of the generated configurations are left out: the driver defaults to the run-directory names.
-`--verify` compares a staged (and possibly run) directory with the set again and names every difference. Exit
-status 0 on success, 1 for a missing input or a difference (logged), 2 for a usage error.
+The rung (tools/defaults/ladder.yaml) says which files the set holds. They are copied unmodified; CATChem's
+species file is copied from the submodule when the rung has CHM; the data directories the set's `cece.yaml`
+names (`ExtData`, `inventories`) are linked from the manifest's directory; the field dictionary is the
+prototype's base dictionary with the set's fragment appended (as the weather model appends it to fd_ufs.yaml);
+and the driver configuration is the set's template with its `@[...]` placeholders filled, followed by a
+delimited block of the keys only the prototype driver reads: the run's name, the manifest, the grid source,
+the decomposition, and the table of CECE exports MET hosts (`met_hosted_imports::`, from the rung). The path
+keys of the generated configurations are left out: the driver defaults to the run-directory names.
+`--fault` stages one of the two driver-configuration failure cases. `--verify` compares a staged (and possibly
+run) directory with the set again and names every difference. Exit status 0 on success, 1 for a missing input
+or a difference (logged), 2 for a usage error.
 """
 
 from __future__ import annotations
@@ -19,14 +23,18 @@ import re
 import shutil
 import sys
 from collections.abc import Sequence
+from enum import StrEnum, unique
 from pathlib import Path
 from typing import get_args
 
 import pydantic
 import yaml
-from pydantic import Field, field_validator
+from pydantic import Field, model_validator
 
+from tools import catchem_yaml as cy
+from tools import cece_yaml as cz
 from tools import driver_config as dc
+from tools import ladder as ld
 from tools import log
 from tools import manifest as mf
 from tools.manifest import Strict
@@ -36,8 +44,8 @@ logger = log.get_logger("stage_wm_run")
 
 DELIMITER = "# ---- prototype-only keys (tools/stage_wm_run.py); everything above is the filled weather-model template ----\n"
 PLACEHOLDER = re.compile(r"@\[([A-Za-z0-9_]+)\]")
-DICTIONARY_NAME = "fd.yaml"
-LINKS = ("ExtData",)
+# The data directory a weather-model run directory has; --extdata names its target.
+EXTDATA = "ExtData"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -50,18 +58,61 @@ class StageError(Exception):
     """An input the staging refuses, named."""
 
 
+class UsageError(Exception):
+    """A request the staging cannot honour (exit 2)."""
+
+
+@unique
+class GridSource(StrEnum):
+    """Where the driver takes the cubed-sphere grid from."""
+
+    MOSAIC = "mosaic"
+    ANALYTIC = "analytic"
+
+
+@unique
+class Fault(StrEnum):
+    """A driver-configuration mistake staged on purpose, for the failure cases."""
+
+    COMPONENT_ORDER = "component_order"
+    PHASE_ORDER = "phase_order"
+
+
 class StageRequest(Strict):
+    rung: ld.Rung = Field(
+        description="The rung: the set's files, the hosted imports, the run's name."
+    )
+    driver: ld.DriverSpec = Field(
+        description="The driver template of the rung's component list."
+    )
     config_set: Path = Field(
-        description="The checked-in set (configs/wm/<set>): the YAML files and the driver template."
+        description="The rung's configuration set (configs/wm/<set> or a generated directory): the YAML files "
+        "and the driver template."
     )
     out: Path = Field(description="The run directory to stage.")
     manifest: Path = Field(
-        description="The mock-data manifest the prototype driver reads (clock, fix files, analytic meteorology)."
+        description="The mock-data manifest the prototype driver reads (clock, fix files, analytic meteorology); "
+        "its directory holds the data directories the set's paths start with."
     )
-    extdata: Path = Field(
-        description="The ExtData directory the run directory links; CECE reads the daily files under it by their date-token pattern."
+    extdata: Path | None = Field(
+        default=None,
+        description="Target of the run directory's ExtData link; null for <manifest directory>/ExtData.",
     )
     pets: int = Field(description="PET count; every component runs on all PETs.", gt=0)
+    regdecomp: tuple[int, int] | None = Field(
+        default=None,
+        description="Per-tile decomposition nx ny (regdecomp_per_tile:), product = pets / tiles; null for the "
+        "driver's default, 1 x pets/tiles.",
+    )
+    grid_source: GridSource = Field(
+        default=GridSource.MOSAIC,
+        description="mosaic (the fix files) or analytic (the file-free debug grid).",
+    )
+    fault: Fault | None = Field(
+        default=None,
+        description="A driver-configuration mistake to stage: the component list with CECE before ATM, or "
+        "ATM's two run phases swapped.",
+    )
     prototype: str = Field(
         description="The run's name (summary line, pass expression).", min_length=1
     )
@@ -69,31 +120,87 @@ class StageRequest(Strict):
         description="Directory the manifest's relative paths are relative to."
     )
 
-    @field_validator("pets")
-    @classmethod
-    def _one_de_per_pet_on_every_tile(cls, pets: int) -> int:
+    @model_validator(mode="after")
+    def _one_de_per_pet_on_every_tile(self) -> StageRequest:
         tiles = get_settings().n_tiles
-        if pets % tiles:
+        if self.pets % tiles:
             raise ValueError(
-                f"PET count {pets} must be a multiple of {tiles} (one DE per PET on {tiles} tiles)"
+                f"PET count {self.pets} must be a multiple of {tiles} (one DE per PET on {tiles} tiles)"
             )
-        return pets
+        if (
+            self.regdecomp is not None
+            and self.regdecomp[0] * self.regdecomp[1] != self.pets // tiles
+        ):
+            raise ValueError(
+                f"regdecomp {self.regdecomp[0]} x {self.regdecomp[1]} must equal the PET count per tile "
+                f"{self.pets // tiles}"
+            )
+        needs = {Fault.COMPONENT_ORDER: "CECE", Fault.PHASE_ORDER: "ATM"}
+        if self.fault is not None and needs[self.fault] not in self.rung.components:
+            raise ValueError(
+                f"fault {self.fault} needs {needs[self.fault]} in components {self.rung.components}"
+            )
+        return self
 
     @property
     def set_files(self) -> list[str]:
-        """The set's YAML files, by the settings' names."""
-        settings = get_settings()
+        """The set's YAML files: the rung's list without the driver template."""
         return [
-            settings.cece_config_filename,
-            settings.catchem_config_filename,
-            settings.catchem_emission_filename,
-            settings.catchem_mapping_filename,
-            settings.field_dictionary_fragment_filename,
+            name
+            for name in ld.set_files(self.rung, self.driver)
+            if name != self.driver.template
         ]
+
+    def has(self, name: str) -> bool:
+        return name in self.set_files
+
+    @property
+    def copies(self) -> dict[str, Path]:
+        """What the run directory holds as unmodified copies, by name: the set's files and the species file."""
+        sources = {name: self.config_set / name for name in self.set_files}
+        if "CHM" in self.rung.components:
+            species = repo_path(get_settings().catchem_species_file)
+            sources[species.name] = species
+        return sources
 
     @property
     def links(self) -> dict[str, Path]:
-        return dict(zip(LINKS, (self.extdata,), strict=True))
+        """The data directories the set's cece.yaml reads from, by the name the run directory links them under.
+
+        A stream path is relative to the run directory (`ExtData/...`, `inventories/...`); its first component
+        is linked from the manifest's directory, the layout make_mock_data writes. ExtData can be given another
+        target. A rung without CECE reads no file and gets no link.
+        """
+        settings = get_settings()
+        if not self.has(settings.cece_config_filename):
+            return {}
+        names: list[str] = []
+        for stream in cece_config(self).cece_data.streams:
+            path = Path(stream.file)
+            if not path.is_absolute() and len(path.parts) > 1:
+                names.append(path.parts[0])
+        return {
+            name: self.extdata
+            if name == EXTDATA and self.extdata is not None
+            else self.manifest.resolve().parent / name
+            for name in dict.fromkeys(names)
+        }
+
+
+def cece_config(request: StageRequest) -> cz.CeceConfig:
+    """The set's cece.yaml."""
+    path = request.config_set / get_settings().cece_config_filename
+    try:
+        return cz.CeceConfig.from_yaml(path)
+    except pydantic.ValidationError as exc:
+        raise StageError(f"{path} is not a CECE configuration: {exc}") from exc
+
+
+def read_manifest(request: StageRequest) -> mf.Manifest:
+    try:
+        return mf.Manifest.from_yaml(request.manifest)
+    except pydantic.ValidationError as exc:
+        raise StageError(f"manifest {request.manifest}: {exc}") from exc
 
 
 def placeholder_values(pets: int, step_seconds: int) -> dict[str, str]:
@@ -103,7 +210,7 @@ def placeholder_values(pets: int, step_seconds: int) -> dict[str, str]:
         "ESMF_THREADING": "false",
         "coupling_interval_sec": str(step_seconds),
     }
-    for label, model in dc.COMPONENT_MODELS.items():
+    for label, model in ld.COMPONENT_MODELS.items():
         stem = label.lower()
         values[f"{stem}_model"] = model
         values[f"{stem}_petlist_bounds"] = f"0 {pets - 1}"
@@ -123,27 +230,118 @@ def fill_template(template: str, values: dict[str, str]) -> str:
 
 
 def filled_template(request: StageRequest) -> str:
-    template = request.config_set / get_settings().wm_driver_filename
-    step = mf.Manifest.from_yaml(request.manifest).clock.step_seconds
+    template = request.config_set / request.driver.template
+    step = read_manifest(request).clock.step_seconds
     return fill_template(template.read_text(), placeholder_values(request.pets, step))
 
 
-def prototype_block(request: StageRequest) -> str:
-    return DELIMITER + "".join(
-        f"{key}: {value}\n"
-        for key, value in (
-            ("prototype", request.prototype),
-            ("manifest", request.manifest.resolve()),
-            ("data_root", request.data_root.resolve()),
-            ("field_dictionary", DICTIONARY_NAME),
-            ("grid_source", "mosaic"),
+def with_fault(text: str, request: StageRequest) -> str:
+    """The filled template with the request's fault applied; unchanged without one."""
+    lines = text.splitlines(keepends=True)
+    if request.fault is Fault.COMPONENT_ORDER:
+        # CECE takes its grid from ATM's realized field: listed first, it initializes before its host.
+        components = request.driver.components
+        at = lines.index(f"EARTH_component_list: {' '.join(components)}\n")
+        swapped = ["CECE", *[c for c in components if c != "CECE"]]
+        lines[at] = f"EARTH_component_list: {' '.join(swapped)}\n"
+    elif request.fault is Fault.PHASE_ORDER:
+        # phase2 reads what the step produced: run first, it reads before phase1 filled the exports.
+        first, second = (
+            lines.index(f"    ATM {phase}\n") for phase in ("phase1", "phase2")
         )
-    )
+        lines[first], lines[second] = lines[second], lines[first]
+    return "".join(lines)
 
 
-def merged_dictionary(base: Path, fragment: Path) -> dc.FieldDictionaryFile:
+def hosted_rows(request: StageRequest) -> list[dc.HostedImportRow]:
+    """The met_hosted_imports:: rows of the rung's hosted imports: each a manifest variable the set's CECE exports."""
+    pairs = request.rung.hosted_pairs
+    if not pairs:
+        return []
+    manifest = read_manifest(request)
+    exports = {
+        field.standard_name
+        for field in cece_config(request).nuopc.export_fields.values()
+    }
+    rows: list[dc.HostedImportRow] = []
+    for name, variable in pairs:
+        category = manifest.categories.get(name)
+        if category is None or variable not in category.variables:
+            raise StageError(
+                f"hosted import {name}/{variable} is not a variable of the manifest {request.manifest}"
+            )
+        standard_name = cy.standard_name(name, variable)
+        if standard_name not in exports:
+            raise StageError(
+                f"hosted import {name}/{variable}: {standard_name} is not an export of the set's "
+                f"{get_settings().cece_config_filename}"
+            )
+        rows.append(
+            dc.HostedImportRow(
+                standard_name=standard_name,
+                category=name,
+                variable=variable,
+                file=cy.rooted(category.file, request.data_root),
+            )
+        )
+    return rows
+
+
+def require_daily_files(request: StageRequest) -> None:
+    """Every file a daily date-token pattern stands for in this run exists (CECE expands the pattern at run time)."""
+    manifest = read_manifest(request)
+    for template, categories in manifest.categories_by_file().items():
+        first = manifest.categories[categories[0]]
+        if first.cadence != "daily" or first.is_point_table:
+            continue
+        for file in first.files_for(manifest.clock):
+            path = cy.rooted(file, request.data_root)
+            if not path.is_file():
+                raise StageError(
+                    f"daily file {path} does not exist (pattern {template}, categories {', '.join(categories)})"
+                )
+
+
+def prototype_block(request: StageRequest) -> str:
+    """The keys only the prototype driver reads, after the delimiter line."""
+    settings = get_settings()
+    keys: list[tuple[str, object]] = [
+        ("prototype", request.prototype),
+        ("manifest", request.manifest.resolve()),
+        ("data_root", request.data_root.resolve()),
+        ("field_dictionary", settings.field_dictionary_filename),
+        ("grid_source", request.grid_source.value),
+    ]
+    if request.regdecomp is not None:
+        keys.append(
+            ("regdecomp_per_tile", f"{request.regdecomp[0]} {request.regdecomp[1]}")
+        )
+    if not request.has(settings.catchem_mapping_filename):
+        # MET builds its export list from CATChem's field mapping in every run; a set without CHM has none.
+        keys.append(
+            (
+                "catchem_field_mapping_file",
+                repo_path(settings.catchem_field_mapping),
+            )
+        )
+    block = DELIMITER + "".join(f"{key}: {value}\n" for key, value in keys)
+    rows = hosted_rows(request)
+    if rows:
+        # The driver adds the `CECE -> ATM` connector that feeds these; the template has the weather model's
+        # sequence.
+        block += (
+            "met_hosted_imports::\n"
+            + "".join(f"  {row.render()}\n" for row in rows)
+            + "::\n"
+        )
+    return block
+
+
+def merged_dictionary(base: Path, fragment: Path | None) -> dc.FieldDictionaryFile:
     """The base dictionary with the fragment's entries appended (a base entry of the same name gives way)."""
     dictionary = dc.load_field_dictionary(base)
+    if fragment is None:
+        return dictionary
     added = dc.FieldDictionaryFragment.model_validate(
         yaml.safe_load(fragment.read_text())["field_dictionary"]
     ).entries
@@ -161,12 +359,14 @@ def merged_dictionary(base: Path, fragment: Path) -> dc.FieldDictionaryFile:
 
 
 def _check_inputs(request: StageRequest) -> None:
-    for name in [*request.set_files, get_settings().wm_driver_filename]:
+    for name in [*request.set_files, request.driver.template]:
         if not (request.config_set / name).is_file():
             raise StageError(f"{name} is not in the set {request.config_set}")
     for name, target in request.links.items():
         if not target.is_dir():
             raise StageError(f"{name} directory {target} does not exist")
+    if "CECE" in request.rung.components:
+        require_daily_files(request)
 
 
 def _clear(out: Path) -> None:
@@ -186,21 +386,20 @@ def stage(request: StageRequest) -> list[Path]:
     """Write the run directory; returns what it holds."""
     settings = get_settings()
     _check_inputs(request)
-    configure = filled_template(request) + prototype_block(request)
+    configure = with_fault(filled_template(request), request) + prototype_block(request)
     out = request.out
     _clear(out)
     written: list[Path] = []
-    for name in request.set_files:
-        written.append(Path(shutil.copyfile(request.config_set / name, out / name)))
-    species = repo_path(settings.catchem_species_file)
-    written.append(Path(shutil.copyfile(species, out / species.name)))
+    for name, source in request.copies.items():
+        written.append(Path(shutil.copyfile(source, out / name)))
     for name, target in request.links.items():
         (out / name).symlink_to(target.resolve(), target_is_directory=True)
         written.append(out / name)
-    dictionary = out / DICTIONARY_NAME
+    dictionary = out / settings.field_dictionary_filename
+    fragment = settings.field_dictionary_fragment_filename
     merged_dictionary(
         repo_path(settings.base_field_dictionary),
-        request.config_set / settings.field_dictionary_fragment_filename,
+        request.config_set / fragment if request.has(fragment) else None,
     ).to_yaml(dictionary)
     written.append(dictionary)
     driver = out / settings.wm_run_configure_filename
@@ -214,10 +413,7 @@ def differences(request: StageRequest) -> list[str]:
     settings = get_settings()
     out = request.out
     found: list[str] = []
-    species = repo_path(settings.catchem_species_file)
-    sources = {name: request.config_set / name for name in request.set_files}
-    sources[species.name] = species
-    for name, source in sources.items():
+    for name, source in request.copies.items():
         if not (out / name).is_file():
             found.append(f"{name} is missing from the run directory")
         elif (out / name).read_bytes() != source.read_bytes():
@@ -227,7 +423,7 @@ def differences(request: StageRequest) -> list[str]:
         found.append(f"{driver.name} is missing from the run directory")
     elif not driver.read_text().startswith(filled_template(request) + DELIMITER):
         found.append(
-            f"{driver.name} does not start with the filled {settings.wm_driver_filename}"
+            f"{driver.name} does not start with the filled {request.driver.template}"
         )
     for name, target in request.links.items():
         link = out / name
@@ -242,11 +438,22 @@ def build_parser() -> argparse.ArgumentParser:
         prog="stage_wm_run", description=__doc__.split("\n\n")[0]
     )
     parser.add_argument(
+        "--rung",
+        required=True,
+        help=f"the rung the set was generated for, a key of `rungs:` in the ladder file ({settings.ladder_file})",
+    )
+    parser.add_argument(
+        "--ladder",
+        type=Path,
+        default=None,
+        help=f"the ladder file (default: {settings.ladder_file}, or $PROTOS_LADDER)",
+    )
+    parser.add_argument(
         "--set",
         dest="config_set",
         required=True,
         type=Path,
-        help="the checked-in set, e.g. configs/wm/catchem_cece_control",
+        help="the rung's configuration set, e.g. build/gen/C48 or configs/wm/catchem_cece_control",
     )
     parser.add_argument(
         "--out", required=True, type=Path, help="the run directory to stage"
@@ -255,24 +462,45 @@ def build_parser() -> argparse.ArgumentParser:
         "--manifest",
         required=True,
         type=Path,
-        help="the mock-data manifest, e.g. data/C48_realistic/manifest.yaml",
+        help="the mock-data manifest, e.g. data/C48/manifest.yaml; the data directories are linked from its directory",
     )
     parser.add_argument(
         "--extdata",
-        required=True,
         type=Path,
-        help="the ExtData directory to link, e.g. data/C48_realistic/ExtData",
+        default=None,
+        help=f"another target for the {EXTDATA} link (default: <manifest directory>/{EXTDATA})",
     )
     parser.add_argument(
         "--pets",
         type=int,
         default=settings.n_tiles,
-        help=f"PET count (default {settings.n_tiles}, one per tile)",
+        help=f"PET count, a multiple of {settings.n_tiles} (default {settings.n_tiles}, one per tile)",
+    )
+    parser.add_argument(
+        "--regdecomp",
+        nargs=2,
+        type=int,
+        metavar=("NX", "NY"),
+        default=None,
+        help="per-tile decomposition, product = pets / tiles (default: 1 x pets/tiles)",
+    )
+    parser.add_argument(
+        "--grid-source",
+        choices=[source.value for source in GridSource],
+        default=GridSource.MOSAIC.value,
+        help="mosaic: the fix files (default); analytic: the file-free debug grid",
+    )
+    parser.add_argument(
+        "--fault",
+        choices=[fault.value for fault in Fault],
+        default=None,
+        help="stage a failure case: component_order lists CECE before ATM, phase_order swaps ATM's two run "
+        "phases; such a directory is not the set and is not verified",
     )
     parser.add_argument(
         "--prototype",
         default=None,
-        help="the run's name (default: wm_<set directory name>)",
+        help="the run's name (default: the rung's `prototype`)",
     )
     parser.add_argument(
         "--data-root",
@@ -294,20 +522,43 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    log.configure(args.log_level)
+def build_request(args: argparse.Namespace) -> StageRequest:
+    """The request of a command line; an unknown rung, a faulty ladder or a broken PET rule is a usage error."""
+    if args.verify and args.fault is not None:
+        raise UsageError(
+            f"--verify does not take --fault: a directory staged with {args.fault} is not the set"
+        )
     try:
-        request = StageRequest(
+        ladder = ld.Ladder.from_yaml(
+            repo_path(args.ladder or get_settings().ladder_file)
+        )
+        rung = ladder.rung(args.rung)
+        return StageRequest(
+            rung=rung,
+            driver=ladder.driver_for(rung),
             config_set=args.config_set,
             out=args.out,
             manifest=args.manifest,
             extdata=args.extdata,
             pets=args.pets,
-            prototype=args.prototype or f"wm_{args.config_set.resolve().name}",
+            regdecomp=None
+            if args.regdecomp is None
+            else (args.regdecomp[0], args.regdecomp[1]),
+            grid_source=GridSource(args.grid_source),
+            fault=None if args.fault is None else Fault(args.fault),
+            prototype=args.prototype or rung.prototype,
             data_root=(args.data_root or Path.cwd()).resolve(),
         )
-    except pydantic.ValidationError as exc:
+    except (pydantic.ValidationError, ld.LadderError, OSError) as exc:
+        raise UsageError(str(exc)) from exc
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    log.configure(args.log_level)
+    try:
+        request = build_request(args)
+    except UsageError as exc:
         logger.error("%s", exc)
         return 2
     try:

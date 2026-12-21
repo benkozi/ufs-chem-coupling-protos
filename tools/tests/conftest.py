@@ -51,3 +51,33 @@ def c48_fixture_dir() -> Path:
         if not path.exists():
             fixfiles.download(fixfiles.url_for(fix, name), path, REAL_URLOPEN)
     return directory
+
+
+@pytest.fixture
+def realistic_data(tmp_path: Path) -> Path:
+    """The realistic C48 set at grid factor 60, written under tmp_path/data/C48_realistic (paths relative to tmp_path)."""
+    from tools import inventories as inv
+    from tools import manifest as mf
+
+    manifest = mf.default_manifest(
+        resolution="C48",
+        out_dir=Path("data/C48_realistic"),
+        command="test",
+        defaults_file=get_settings().realistic_defaults_file,
+        grid_factor=60,
+    )
+    rooted = manifest.model_copy(
+        update={
+            "land_mask": manifest.land_mask.model_copy(
+                update={"file": tmp_path / manifest.land_mask.file}
+            ),
+            "categories": {
+                n: c.model_copy(update={"file": tmp_path / c.file})
+                for n, c in manifest.categories.items()
+            },
+        }
+    )
+    inv.generate_inventories(rooted)
+    path = tmp_path / "data" / "C48_realistic" / "manifest.yaml"
+    manifest.to_yaml(path)
+    return path

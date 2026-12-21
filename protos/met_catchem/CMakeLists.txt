@@ -1,6 +1,7 @@
 # Prototype met_catchem: the NUOPC driver, the analytic MET provider and CATChem's cap on the
-# cubed-sphere grid read from the task-2 mosaic. See runbook.md section 9. The same esmApp serves every
-# prototype (the config's EARTH_component_list picks the children; cece_met lives in protos/cece_met/).
+# cubed-sphere grid read from the task-2 mosaic; the ladder's rung `met_catchem`. See runbook.md sections 9
+# and 24. The same esmApp serves every prototype (the staged ufs.configure's EARTH_component_list picks the
+# children; cece_met lives in protos/cece_met/).
 
 add_executable(
   esmApp
@@ -22,24 +23,6 @@ set_target_properties(
 # defaults and are not handed gfortran's options.
 target_compile_options(esmApp PRIVATE $<$<COMPILE_LANG_AND_ID:Fortran,GNU>:-Wall;-ffree-line-length-none>)
 
-# The driver configs: one per resolution, absolute paths, the coupling step (STEP_SECONDS, read from the
-# defaults file by the top-level CMakeLists.txt) so the run sequence and the manifest cannot drift.
-set(PROTOS_ROOT ${PROJECT_SOURCE_DIR})
-set(_configs ${PROJECT_SOURCE_DIR}/configs/prescribed/met_catchem)
-# The driver configs, one per resolution, on the prescribed science config (diagnostics on).
-set(CATCHEM_CONFIG ${_configs}/CATChem_new_config.yml)
-set(GRID_SOURCE mosaic)
-foreach(RES IN ITEMS C48 C96)
-  configure_file(esm.configure.in ${CMAKE_CURRENT_BINARY_DIR}/esm.${RES}.configure @ONLY)
-endforeach()
-# The file-free debug variant (analytic grid, no CATChem diagnostics) for machines whose amd64 emulation
-# cannot run the image's HDF5 (Rosetta has no x87); never part of ci.
-set(CATCHEM_CONFIG ${_configs}/CATChem_new_config_nodiag.yml)
-set(RES C48)
-set(GRID_SOURCE analytic)
-configure_file(esm.configure.in ${CMAKE_CURRENT_BINARY_DIR}/esm.C48.local.configure @ONLY)
-message(STATUS "met_catchem: coupling step ${STEP_SECONDS} s; configs in ${CMAKE_CURRENT_BINARY_DIR}")
-
 # Every manifest value the components read, printed by the Fortran reader.
 add_test(
   NAME met_catchem_manifest_dump
@@ -56,51 +39,46 @@ set_tests_properties(
     TIMEOUT 120
 )
 
-# A prototype run: <ranks> PETs on the <res> config in its own run directory (CATChem writes catchem_diag/
-# there, ESMF its PET logs). <steps> is the pass criterion printed by esmApp.
-function(met_catchem_run name res ranks steps fixture label timeout)
-  set(_run_dir ${CMAKE_CURRENT_BINARY_DIR}/run_${res}_np${ranks})
-  file(MAKE_DIRECTORY ${_run_dir})
-  add_test(
+# A prototype run: <pets> PETs in a run directory staged from the generated set gen/<set> (tests/genconfigs;
+# CATChem writes catchem_diag/ there, ESMF its PET logs). <steps> is the pass criterion printed by esmApp.
+# PASS replaces the default; other extra arguments go to protos_rung_run (RANKS, GRID_SOURCE, FAIL).
+function(met_catchem_run name set res run_dir pets steps fixtures label timeout)
+  cmake_parse_arguments(_opt "" "PASS" "" ${ARGN})
+  if(NOT _opt_PASS)
+    set(_opt_PASS "met_catchem: completed ${steps} steps")
+  endif()
+  protos_rung_run(
     NAME ${name}
-    COMMAND
-      ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks} ${MPIEXEC_PREFLAGS}
-      $<TARGET_FILE:esmApp> ${CMAKE_CURRENT_BINARY_DIR}/esm.${res}.configure
-    WORKING_DIRECTORY ${_run_dir}
-  )
-  set_tests_properties(
-    ${name}
-    PROPERTIES
-      FIXTURES_REQUIRED ${fixture}
-      LABELS ${label}
-      PASS_REGULAR_EXPRESSION "met_catchem: completed ${steps} steps"
-      FAIL_REGULAR_EXPRESSION "${PROTOS_EXIT_SIGNAL_REGEX}"
-      TIMEOUT ${timeout}
+    RUNG met_catchem
+    SET ${PROJECT_BINARY_DIR}/gen/${set}
+    RESOLUTION ${res}
+    RUN_DIR ${CMAKE_CURRENT_BINARY_DIR}/${run_dir}
+    PETS ${pets}
+    PASS "${_opt_PASS}"
+    FIXTURES ${fixtures}
+    LABELS ${label}
+    TIMEOUT ${timeout}
+    ${_opt_UNPARSED_ARGUMENTS}
   )
 endfunction()
 
-met_catchem_run(proto_met_catchem C48 6 120 mockdata ci 1800)
-met_catchem_run(proto_met_catchem_local C48.local 6 120 mockdata local 1800)
-met_catchem_run(proto_met_catchem_np12 C48 12 120 mockdata ci 1800)
-met_catchem_run(proto_met_catchem_c96 C96 12 120 mockdata_c96 c96 7200)
-
-# The PET rule: 4 ranks cannot give one DE per PET on six tiles; the driver says so and stops.
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np4)
-add_test(
-  NAME proto_met_catchem_bad_petcount
-  COMMAND
-    ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
-    $<TARGET_FILE:esmApp> ${CMAKE_CURRENT_BINARY_DIR}/esm.C48.configure
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np4
+met_catchem_run(met_catchem met_catchem_C48 C48 run_C48_np6 6 120 "mockdata;genconfigs_met_catchem" ci 1800)
+# The file-free debug variant (analytic grid, no CATChem diagnostics) for machines whose amd64 emulation
+# cannot run the image's HDF5 (Rosetta has no x87); never part of ci.
+met_catchem_run(
+  met_catchem_local met_catchem_C48_local C48 run_C48.local_np6 6 120 "mockdata;genconfigs_met_catchem_local" local 1800
+  GRID_SOURCE analytic
 )
-set_tests_properties(
-  proto_met_catchem_bad_petcount
-  PROPERTIES
-    FIXTURES_REQUIRED mockdata
-    LABELS ci
-    PASS_REGULAR_EXPRESSION "PET count 4 must be a multiple of 6"
-    # The message must arrive through a normal termination: an MPI_Abort races the stdout forwarding
-    # (develop run 40597634701 lost PET 0's line), so the abort banner fails the test.
-    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG"
-    TIMEOUT 300
+met_catchem_run(met_catchem_np12 met_catchem_C48 C48 run_C48_np12 12 120 "mockdata;genconfigs_met_catchem" ci 1800)
+met_catchem_run(met_catchem_c96 met_catchem_C96 C96 run_C96_np12 12 120 "mockdata_c96;genconfigs_met_catchem_c96" c96 7200)
+
+# The PET rule: 4 ranks cannot give one DE per PET on six tiles; the driver says so and stops. The directory is
+# staged for 6 PETs (staging refuses a count that is not a multiple of 6) and run on 4 ranks. The message
+# must arrive through a normal termination: an MPI_Abort races the stdout forwarding (develop run 40597634701
+# lost PET 0's line), so the abort banner fails the test.
+met_catchem_run(
+  met_catchem_bad_petcount met_catchem_C48 C48 run_C48_np4 6 120 "mockdata;genconfigs_met_catchem" ci 300
+  RANKS 4
+  PASS "PET count 4 must be a multiple of 6"
+  FAIL "MPI_ABORT|ORTE_ERROR_LOG"
 )

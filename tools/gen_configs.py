@@ -1,49 +1,53 @@
-"""Generate the configuration files of a prototype run from a task-2 manifest.
+"""Generate the configuration set of one rung of the ladder (issue #21).
 
-    uv run python -m tools.gen_configs --manifest data/C48/manifest.yaml --out build/gen/C48 --pets 6
+    uv run python -m tools.gen_configs --rung cece_met_catchem --manifest data/C48/manifest.yaml --out build/gen/C48
 
-Writes under --out: the CECE YAML, the NUOPC field dictionary, the CATChem science config, emission map and
-field mapping, the driver config and a record of what was generated. Relative manifest paths resolve against
---data-root (default: the current directory, where make_mock_data was run); every emitted path is absolute.
-Exit status 0 on success, 1 when a file cannot be written or CECE's validator rejects the emitted YAML, 2 for a
-usage error (the PET rule, an invalid manifest, a category the defaults do not know, an unknown map target).
+    uv run python -m tools.gen_configs --rung catchem_cece_control \\
+        --from-defaults tools/defaults/manifest_realistic.yaml --out <dir>
 
-    uv run python -m tools.gen_configs --layout run-dir --from-defaults tools/defaults/manifest_realistic.yaml \
-        --defaults tools/defaults/gen_configs_realistic.yaml --catchem-base-config <production config> --out <dir>
-
-The run-directory layout writes the set a weather-model test stages (issue #16): every path as the run
-directory sees it (`ExtData/...`, a daily series as its date-token pattern, `./CATChem_species.yml`), no driver
-config of the prototype's and no record, a provenance comment on every file, and the same bytes on every run.
-`--from-defaults` builds the manifest from a checked-in parameter set, so no mock data is needed;
-`--catchem-base-config` patches a production science config in `processes.extemis` only.
+A rung (tools/defaults/ladder.yaml, tools/ladder.py) names the components, the CATChem processes with their
+pathway, the category defaults and the CECE selection. The set written under --out is exactly the rung's files:
+the CECE YAML and the field-dictionary fragment when the rung has CECE, the CATChem science config, emission map
+and field mapping when it has CHM (no emission map when extemis is off), and the driver template of its
+component list. There is one layout: every path as the run directory sees it (`ExtData/...` or
+`inventories/...`, a daily series as its date-token pattern, `./CATChem_species.yml`), a provenance comment on
+every file and the same bytes on every run. tools/stage_wm_run.py makes a run directory of a set; the PET
+count, the decomposition and the prototype-only keys are its options, not the generator's.
+`--from-defaults` builds the manifest from a checked-in parameter set, so no mock data is needed; with
+`--manifest` the run directory is the manifest's directory. Exit status 0 on success, 1 when a file cannot be
+written or CECE's validator rejects the emitted YAML, 2 for a usage error (an unknown rung, a pathway the rung
+cannot have, a removed option, an invalid manifest, a category the defaults do not know, an unknown map target).
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, get_args
+from typing import get_args
 
 import pydantic
 import yaml
-from pydantic import AwareDatetime, Field
 
 from tools import catchem_yaml as cy
 from tools import cece_yaml as cz
 from tools import driver_config as dc
 from tools import gen_defaults as gd
+from tools import ladder as ld
 from tools import log
 from tools import manifest as mf
-from tools.manifest import Strict
 from tools.settings import LogLevel, get_settings
 
 logger = log.get_logger("gen_configs")
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# The one layout. `--layout` stays so that a command line of the removed layout is answered by name.
+LAYOUT = "run-dir"
+# The processes of the reduced science config (cy.ScienceConfig); a base config has its own `processes:` keys.
+REDUCED_PROCESSES = ("seasalt", "extemis")
+EXTEMIS = "extemis"
 
 
 class UsageError(Exception):
@@ -52,24 +56,6 @@ class UsageError(Exception):
 
 class GenerationError(Exception):
     """The emitted files are wrong (exit 1)."""
-
-
-class GeneratedSet(Strict):
-    manifest: Path = Field(
-        description="Absolute path of the manifest the files were generated from."
-    )
-    manifest_digest: str = Field(description="sha256 of the manifest file.")
-    defaults_file: Path = Field(description="The generator defaults file used.")
-    data_root: Path = Field(
-        description="Directory the manifest's relative paths were resolved against."
-    )
-    pets: int = Field(description="PET count of the driver config.")
-    regdecomp: tuple[int, int] | None = Field(
-        default=None, description="Per-tile decomposition, or null for the default."
-    )
-    outputs: dict[str, Path] = Field(description="Emitted files by name.")
-    command: str = Field(description="The command line, for the record.")
-    generated_at: AwareDatetime = Field(description="UTC time of generation.")
 
 
 def repo_path(path: Path) -> Path:
@@ -104,179 +90,111 @@ def require_valid_cece(path: Path) -> None:
         )
 
 
-def hosted_rows(
-    manifest: mf.Manifest, defaults: gd.GenDefaults, data_root: Path
-) -> list[dc.HostedImportRow]:
-    """The met_hosted_imports:: rows of the defaults' hosted imports, checked against the manifest."""
-    rows: list[dc.HostedImportRow] = []
-    if defaults.hosted_imports and gd.TOTALS_CONNECTOR not in defaults.run_sequence:
-        raise UsageError(
-            "hosted imports need `CECE -> ATM` in run_sequence (the driver adds only the connectors runSeq:: names)"
-        )
-    for h in defaults.hosted_imports:
-        category = manifest.categories.get(h.category)
-        if category is None or h.variable not in category.variables:
+def load_rung(ladder_file: Path, name: str) -> tuple[ld.Rung, ld.DriverSpec]:
+    """The rung and the driver template of its component list; an unknown name or a faulty ladder is a usage error."""
+    try:
+        ladder = ld.Ladder.from_yaml(ladder_file)
+    except OSError as exc:
+        raise UsageError(f"ladder {ladder_file}: {exc}") from exc
+    try:
+        rung = ladder.rung(name)
+    except ld.LadderError as exc:
+        raise UsageError(str(exc)) from exc
+    return rung, ladder.driver_for(rung)
+
+
+def manifest_pairs(manifest: mf.Manifest) -> list[tuple[str, str]]:
+    """Every <category>/<variable> CECE can export: the gridded categories' variables, in manifest order."""
+    return [
+        (name, variable)
+        for name, category in manifest.categories.items()
+        if not category.is_point_table
+        for variable in category.variables
+    ]
+
+
+def outside_selection(
+    manifest: mf.Manifest, rung: ld.Rung
+) -> frozenset[tuple[str, str]]:
+    """The manifest pairs the rung's cece.only leaves out (none without a selection); each selected pair exists."""
+    if rung.cece is None or rung.cece.only is None:
+        return frozenset()
+    known = manifest_pairs(manifest)
+    only = [ld.split_pair(pair) for pair in rung.cece.only]
+    for pair in only:
+        if pair not in known:
             raise UsageError(
-                f"hosted import {h.category}/{h.variable} is not a variable of the manifest"
+                f"cece.only {'/'.join(pair)}: not a <category>/<variable> of the manifest"
             )
-        rows.append(
-            dc.HostedImportRow(
-                standard_name=cy.standard_name(h.category, h.variable),
-                category=h.category,
-                variable=h.variable,
-                file=cy.rooted(category.file, data_root),
-            )
-        )
-    return rows
+    return frozenset(known) - frozenset(only)
 
 
 def omitted_pairs(
-    manifest: mf.Manifest,
-    requests: Sequence[str],
-    hosted: Sequence[dc.HostedImportRow],
+    manifest: mf.Manifest, rung: ld.Rung, requests: Sequence[str]
 ) -> frozenset[tuple[str, str]]:
-    """The --cece-omit <category>/<variable> pairs, each a manifest variable that MET does not host."""
-    pairs: set[tuple[str, str]] = set()
-    hosted_pairs = {(h.category, h.variable) for h in hosted}
+    """What cece.yaml leaves out: everything outside the rung's selection, and the --cece-omit pairs.
+
+    A hosted import is always exported: MET cannot be left unconnected, and a selection that drops one is a
+    mistake in the ladder.
+    """
+    known = manifest_pairs(manifest)
+    omit = set(outside_selection(manifest, rung))
+    for pair in rung.hosted_pairs:
+        if pair not in known:
+            raise UsageError(
+                f"hosted import {'/'.join(pair)} is not a variable of the manifest"
+            )
+        if pair in omit:
+            raise UsageError(
+                f"hosted import {'/'.join(pair)} is not exported: the rung's cece.only leaves it out"
+            )
     for request in requests:
-        category, _, variable = request.partition("/")
-        spec = manifest.categories.get(category)
-        if spec is None or variable not in spec.variables:
+        pair = ld.split_pair(request)
+        if pair not in known:
             raise UsageError(
                 f"--cece-omit {request}: not a <category>/<variable> of the manifest"
             )
-        if (category, variable) in hosted_pairs:
+        if pair in rung.hosted_pairs:
             raise UsageError(
                 f"--cece-omit {request}: MET hosts this import, it cannot be left unconnected"
             )
-        pairs.add((category, variable))
-    return frozenset(pairs)
+        omit.add(pair)
+    return frozenset(omit)
 
 
-def require_daily_files(manifest: mf.Manifest, data_root: Path) -> None:
-    """Every file a daily date-token pattern stands for in this run exists (CECE expands the pattern at run time)."""
-    for template, categories in manifest.categories_by_file().items():
-        first = manifest.categories[categories[0]]
-        if first.cadence != "daily" or first.is_point_table:
-            continue
-        for file in first.files_for(manifest.clock):
-            path = cy.rooted(file, data_root)
-            if not path.is_file():
-                raise UsageError(
-                    f"daily file {path} does not exist (pattern {template}, categories {', '.join(categories)})"
-                )
+def written_processes(rung: ld.Rung) -> Sequence[str]:
+    """The processes of the science config the rung writes: none without CHM, a base config's own, or the reduced two."""
+    if "CHM" not in rung.components:
+        return ()
+    if rung.catchem_base_config is not None:
+        return cy.base_processes(repo_path(rung.catchem_base_config))
+    return REDUCED_PROCESSES
 
 
-def generate(
-    *,
-    manifest_path: Path,
-    out: Path,
-    pets: int,
-    regdecomp: tuple[int, int] | None,
-    data_root: Path,
-    defaults_file: Path,
-    source_files: bool,
-    command: str,
-    cece_omit: Sequence[str] = (),
-) -> GeneratedSet:
-    settings = get_settings()
-    manifest_path = manifest_path.resolve()
-    try:
-        manifest = mf.Manifest.from_yaml(manifest_path)
-    except (OSError, pydantic.ValidationError) as exc:
-        raise UsageError(f"manifest {manifest_path}: {exc}") from exc
-    defaults = gd.GenDefaults.from_yaml(defaults_file)
-    if pets % settings.n_tiles:
+def check_pathways(
+    rung: ld.Rung, written: Sequence[str], *, source_files: bool
+) -> None:
+    """The rung's pathway map covers exactly the processes of the science config written, and each can run."""
+    missing = [p for p in written if p not in rung.pathways]
+    extra = [p for p in rung.pathways if p not in written]
+    if missing or extra:
+        what = "the science config written" if written else "a rung without CHM"
         raise UsageError(
-            f"PET count {pets} must be a multiple of {settings.n_tiles} (one DE per PET on {settings.n_tiles} tiles)"
+            "pathways must name exactly the processes of "
+            + what
+            + (f" ({', '.join(written)})" if written else " (none)")
+            + "".join(f"; missing: {p}" for p in missing)
+            + "".join(f"; not a process of it: {p}" for p in extra)
         )
-    if (
-        regdecomp is not None
-        and regdecomp[0] * regdecomp[1] != pets // settings.n_tiles
-    ):
+    if rung.runs(EXTEMIS) and "CECE" not in rung.components and not source_files:
         raise UsageError(
-            f"regdecomp {regdecomp[0]} x {regdecomp[1]} must equal the PET count per tile {pets // settings.n_tiles}"
+            f"process {EXTEMIS}: the nuopc pathway needs CECE in components {rung.components} to provide its "
+            "imports, or --catchem-source-files to read the inventory files"
         )
-    hosted = hosted_rows(manifest, defaults, data_root)
-    omit = omitted_pairs(manifest, cece_omit, hosted)
-    species_file = repo_path(settings.catchem_species_file)
-    emission_map = cy.emission_map(manifest, defaults)
-    cy.check_emission_targets(emission_map, cy.species_names(species_file))
-    base_mapping = cy.load_field_mapping(repo_path(settings.catchem_field_mapping))
-    base_dictionary = dc.load_field_dictionary(
-        repo_path(settings.base_field_dictionary)
-    )
-
-    out = out.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    paths = {
-        "cece": out / settings.cece_config_filename,
-        "dictionary": out / settings.field_dictionary_filename,
-        "science": out / settings.catchem_config_filename,
-        "emission": out / settings.catchem_emission_filename,
-        "mapping": out / settings.catchem_mapping_filename,
-        "driver": out / settings.driver_config_filename,
-    }
-    require_daily_files(manifest, data_root)
-    cz.cece_config(
-        manifest,
-        data_root,
-        defaults.cece_amio,
-        omit,
-        time_interpolation={
-            name: c.time_interpolation for name, c in defaults.categories.items()
-        },
-    ).to_yaml(paths["cece"])
-    dc.with_emission_entries(base_dictionary, manifest).to_yaml(paths["dictionary"])
-    cy.science_config(
-        manifest,
-        defaults,
-        species_file=species_file,
-        emission_file=paths["emission"],
-        source_files=source_files,
-        data_root=data_root,
-    ).to_yaml(paths["science"])
-    emission_map.to_yaml(paths["emission"])
-    # The file-path run advertises no emission import, so CATChem's readers feed every category.
-    cy.merged_mapping(base_mapping, manifest, advertise=not source_files).to_yaml(
-        paths["mapping"]
-    )
-    dc.DriverConfig(
-        prototype=defaults.prototype,
-        components=["ATM", "CHM", "CECE"],
-        pets=pets,
-        verbosity=defaults.verbosity,
-        manifest=manifest_path,
-        data_root=data_root,
-        field_dictionary=paths["dictionary"],
-        catchem_config_file=paths["science"],
-        catchem_field_mapping_file=paths["mapping"],
-        cece_config_file=paths["cece"],
-        regdecomp=regdecomp,
-        step_seconds=manifest.clock.step_seconds,
-        run_sequence=list(defaults.run_sequence),
-        hosted_imports=hosted,
-    ).write(paths["driver"])
-    require_valid_cece(paths["cece"])
-    record = GeneratedSet(
-        manifest=manifest_path,
-        manifest_digest=hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
-        defaults_file=defaults_file,
-        data_root=data_root,
-        pets=pets,
-        regdecomp=regdecomp,
-        outputs={p.name: p for p in paths.values()}
-        | {settings.gen_record_filename: out / settings.gen_record_filename},
-        command=command,
-        generated_at=datetime.now(tz=UTC),
-    )
-    record.to_yaml(out / settings.gen_record_filename)
-    for path in record.outputs.values():
-        logger.info("wrote %s", path)
-    return record
-
-
-Layout = Literal["absolute", "run-dir"]
+    if source_files and not rung.runs(EXTEMIS):
+        raise UsageError(
+            f"--catchem-source-files needs a rung whose {EXTEMIS} pathway is nuopc"
+        )
 
 
 def _display(path: Path) -> str:
@@ -288,7 +206,7 @@ def _display(path: Path) -> str:
 
 
 def provenance(defaults_file: Path, manifest_source: Path, from_defaults: bool) -> str:
-    """The comment every file of the run-directory layout starts with (no time, no absolute path), then a blank line."""
+    """The comment every file of a set starts with (no time, no absolute path), then a blank line."""
     kind = "Manifest defaults" if from_defaults else "Manifest"
     return (
         "# Generated by tools/gen_configs.py (ufs-chem-coupling-protos), run-directory layout. Do not edit.\n"
@@ -342,19 +260,75 @@ def run_dir_manifest(
     return manifest.model_copy(update={"categories": categories})
 
 
-def generate_run_dir(
+def write_science_config(
+    path: Path,
+    rung: ld.Rung,
+    manifest: mf.Manifest,
+    defaults: gd.GenDefaults,
     *,
+    species_name: str,
+    emission_name: str,
+    source_files: bool,
+    diagnostics: bool | None,
+) -> None:
+    """The rung's science config: the reduced config, or the rung's base config patched."""
+    extemis = (
+        cy.extemis_block(manifest, defaults, source_files=source_files)
+        if rung.runs(EXTEMIS)
+        else cy.extemis_off()
+    )
+    if rung.catchem_base_config is not None:
+        patched = cy.patched_science_config(
+            repo_path(rung.catchem_base_config),
+            extemis,
+            {process: rung.runs(process) for process in rung.pathways},
+        )
+        path.write_text(yaml.safe_dump(patched, sort_keys=False))
+        return
+    cy.science_config(
+        manifest,
+        defaults,
+        name=rung.prototype,
+        species_file=f"./{species_name}",
+        emission_file=f"./{emission_name}" if rung.runs(EXTEMIS) else None,
+        seasalt=rung.runs("seasalt"),
+        extemis=extemis,
+        diagnostics=diagnostics,
+    ).to_yaml(path)
+
+
+def generate(
+    *,
+    rung_name: str,
+    ladder_file: Path,
     manifest_path: Path | None,
     from_defaults: Path | None,
     resolution: mf.ResolutionName,
     out: Path,
     data_root: Path,
-    defaults_file: Path,
-    base_config: Path | None,
+    defaults_file: Path | None,
     command: str,
+    source_files: bool = False,
+    cece_omit: Sequence[str] = (),
+    diagnostics: bool | None = None,
 ) -> list[Path]:
-    """The weather-model set under `out`; returns the files written."""
+    """The rung's configuration set under `out`; returns the files written (exactly `ld.set_files`)."""
     settings = get_settings()
+    rung, driver = load_rung(ladder_file, rung_name)
+    has_chm = "CHM" in rung.components
+    has_cece = "CECE" in rung.components
+    if cece_omit and not has_cece:
+        raise UsageError(
+            f"--cece-omit needs CECE in components {rung.components} (there is no cece.yaml to leave it out of)"
+        )
+    if diagnostics is not None and (
+        not has_chm or rung.catchem_base_config is not None
+    ):
+        raise UsageError(
+            "--no-catchem-diagnostics switches the reduced science config's output: it needs CHM in components "
+            f"{rung.components} and a rung without a base config (a base config keeps its own)"
+        )
+    check_pathways(rung, written_processes(rung), source_files=source_files)
     if manifest_path is not None:
         manifest_path = manifest_path.resolve()
     manifest = run_dir_manifest(
@@ -364,47 +338,62 @@ def generate_run_dir(
         data_root=data_root,
         command=command,
     )
+    if defaults_file is None:
+        defaults_file = repo_path(rung.category_defaults)
     defaults = gd.GenDefaults.from_yaml(defaults_file)
+    if diagnostics is None:
+        diagnostics = rung.catchem_diagnostics
+    omit = omitted_pairs(manifest, rung, cece_omit) if has_cece else frozenset()
     species_file = repo_path(settings.catchem_species_file)
-    emission_map = cy.emission_map(manifest, defaults)
-    cy.check_emission_targets(emission_map, cy.species_names(species_file))
-    base_mapping = cy.load_field_mapping(repo_path(settings.catchem_field_mapping))
+
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    cece = out / settings.cece_config_filename
-    science = out / settings.catchem_config_filename
-    emission = out / settings.catchem_emission_filename
-    mapping = out / settings.catchem_mapping_filename
-    fragment = out / settings.field_dictionary_fragment_filename
-    written = [cece, science, emission, mapping, fragment]
-
-    cz.cece_config(
-        manifest,
-        None,
-        defaults.cece_amio,
-        time_interpolation={
-            name: c.time_interpolation for name, c in defaults.categories.items()
-        },
-    ).to_yaml(cece)
-    if base_config is None:
-        cy.science_config(
-            manifest,
-            defaults,
-            species_file=f"./{species_file.name}",
-            emission_file=f"./{emission.name}",
-        ).to_yaml(science)
-    else:
-        patched = cy.patched_science_config(
-            base_config, cy.extemis_block(manifest, defaults)
-        )
-        science.write_text(yaml.safe_dump(patched, sort_keys=False))
-    emission_map.to_yaml(emission)
-    cy.merged_mapping(base_mapping, manifest, advertise=True).to_yaml(mapping)
-    dc.emission_fragment(manifest).to_yaml(fragment)
-    if defaults.wm_driver is not None:
-        driver = out / settings.wm_driver_filename
-        driver.write_text(dc.render_wm_driver(defaults.wm_driver))
-        written.append(driver)
+    written: list[Path] = []
+    for name in ld.set_files(rung, driver):
+        path = out / name
+        if name == settings.cece_config_filename:
+            cz.cece_config(
+                manifest,
+                None,
+                defaults.cece_amio,
+                omit,
+                time_interpolation={
+                    category: c.time_interpolation
+                    for category, c in defaults.categories.items()
+                },
+                nz=None if rung.cece is None else rung.cece.nz,
+            ).to_yaml(path)
+        elif name == settings.field_dictionary_fragment_filename:
+            dc.emission_fragment(
+                manifest, without=outside_selection(manifest, rung)
+            ).to_yaml(path)
+        elif name == settings.catchem_config_filename:
+            write_science_config(
+                path,
+                rung,
+                manifest,
+                defaults,
+                species_name=species_file.name,
+                emission_name=settings.catchem_emission_filename,
+                source_files=source_files,
+                diagnostics=diagnostics,
+            )
+        elif name == settings.catchem_emission_filename:
+            emission_map = cy.emission_map(manifest, defaults)
+            cy.check_emission_targets(emission_map, cy.species_names(species_file))
+            emission_map.to_yaml(path)
+        elif name == settings.catchem_mapping_filename:
+            base = cy.load_field_mapping(repo_path(settings.catchem_field_mapping))
+            # The file-path run advertises no emission import, so CATChem's readers feed every category; a
+            # rung without extemis has no emission entry at all.
+            (
+                cy.merged_mapping(base, manifest, advertise=not source_files)
+                if rung.runs(EXTEMIS)
+                else cy.without_emission_entries(base)
+            ).to_yaml(path)
+        else:
+            path.write_text(dc.render_wm_driver(driver))
+        written.append(path)
 
     header = provenance(
         defaults_file,
@@ -413,35 +402,26 @@ def generate_run_dir(
     )
     for path in written:
         path.write_text(header + path.read_text())
-    require_valid_cece(cece)
+    if has_cece:
+        require_valid_cece(out / settings.cece_config_filename)
     for path in written:
         logger.info("wrote %s", path)
     return written
 
 
 def check_options(args: argparse.Namespace) -> None:
-    """The combinations argparse cannot express."""
-    if args.layout == "run-dir":
-        if args.cece_omit or args.catchem_source_files:
-            raise UsageError(
-                "--cece-omit and --catchem-source-files are prototype-run options; they do not apply to "
-                "--layout run-dir"
-            )
-        if args.pets is not None or args.regdecomp is not None:
-            raise UsageError(
-                "--pets and --regdecomp do not apply to --layout run-dir (the set has no PET layout)"
-            )
-        return
-    if args.from_defaults is not None:
+    """The options of the removed absolute layout, answered by name."""
+    if args.layout != LAYOUT:
         raise UsageError(
-            "--from-defaults needs --layout run-dir (a prototype run reads its manifest file)"
+            f"--layout {args.layout}: the absolute layout was removed; every set is written in the {LAYOUT} "
+            "layout and staged with tools/stage_wm_run.py, whose options --pets and --regdecomp took the "
+            "generator's"
         )
-    if args.catchem_base_config is not None:
+    if args.pets is not None or args.regdecomp is not None:
         raise UsageError(
-            "--catchem-base-config needs --layout run-dir (the base file names its companions ./<name>)"
+            "--pets and --regdecomp are options of tools/stage_wm_run.py now: a set has no PET layout, one set "
+            "serves every PET count"
         )
-    if args.pets is None:
-        raise UsageError("--pets is required in the absolute layout")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -449,24 +429,34 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gen_configs", description=__doc__.split("\n\n")[0]
     )
+    parser.add_argument(
+        "--rung",
+        required=True,
+        help=f"the rung to write, a key of `rungs:` in the ladder file ({settings.ladder_file})",
+    )
+    parser.add_argument(
+        "--ladder",
+        type=Path,
+        default=None,
+        help=f"the ladder file (default: {settings.ladder_file}, or $PROTOS_LADDER)",
+    )
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument(
         "--manifest",
         type=Path,
-        help="the task-2 manifest (data/<res>/manifest.yaml)",
+        help="the mock-data manifest (data/<res>/manifest.yaml); its directory is the run directory the "
+        "set's paths are relative to",
     )
     source.add_argument(
         "--from-defaults",
         type=Path,
         metavar="MANIFEST_DEFAULTS",
-        help="build the manifest from a checked-in parameter set instead (no mock data; --layout run-dir only)",
+        help="build the manifest from a checked-in parameter set instead (no mock data)",
     )
     parser.add_argument(
         "--layout",
-        choices=get_args(Layout),
-        default="absolute",
-        help="absolute: a prototype run, every path absolute (default); run-dir: the weather-model set, "
-        "every path relative to the run directory",
+        default=LAYOUT,
+        help=f"{LAYOUT}, the only layout (the option stays to answer a command line of the removed one)",
     )
     parser.add_argument(
         "--resolution",
@@ -475,31 +465,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="resolution of a manifest built with --from-defaults (default C96; the set does not depend on it)",
     )
     parser.add_argument(
-        "--catchem-base-config",
-        type=Path,
-        default=None,
-        help="a CATChem science config (the production file) to patch in processes.extemis only, instead of "
-        "the prototype's reduced config (--layout run-dir only)",
-    )
-    parser.add_argument(
         "--out",
         required=True,
         type=Path,
         help="output directory (git-ignored, e.g. build/gen/C48)",
     )
+    parser.add_argument("--pets", type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument(
-        "--pets",
-        type=int,
-        default=None,
-        help=f"PET count, a multiple of {settings.n_tiles} (required in the absolute layout)",
-    )
-    parser.add_argument(
-        "--regdecomp",
-        nargs=2,
-        type=int,
-        metavar=("NX", "NY"),
-        default=None,
-        help="per-tile decomposition, product = pets / tiles",
+        "--regdecomp", nargs=2, type=int, default=None, help=argparse.SUPPRESS
     )
     parser.add_argument(
         "--data-root",
@@ -511,13 +484,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--defaults",
         type=Path,
         default=None,
-        help=f"generator defaults file (default: {settings.gen_defaults_file}, or $PROTOS_GEN_DEFAULTS)",
+        help="category defaults file, instead of the rung's category_defaults",
     )
     parser.add_argument(
         "--catchem-source-files",
         action="store_true",
-        help="the file-path comparison run: source: file, the manifest's inventory paths as source_file, "
-        "and no emission import advertised",
+        help="the file-path comparison run: extemis source: file, the manifest's inventory paths as "
+        "source_file, and no emission import advertised",
     )
     parser.add_argument(
         "--cece-omit",
@@ -526,6 +499,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="CATEGORY/VARIABLE",
         help="leave this emission import unconnected: CECE neither reads nor exports it (repeatable; "
         "the unconnected-import failure case)",
+    )
+    parser.add_argument(
+        "--no-catchem-diagnostics",
+        action="store_true",
+        help="write diagnostics.output.enabled: false whatever the rung says (the run without NetCDF output)",
     )
     parser.add_argument(
         "--log-level",
@@ -542,34 +520,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     log.configure(args.log_level)
     settings = get_settings()
     command = " ".join(["gen_configs", *args_list])
-    data_root = (args.data_root or Path.cwd()).resolve()
-    defaults_file = repo_path(args.defaults or settings.gen_defaults_file)
     try:
         check_options(args)
-        if args.layout == "run-dir":
-            written = generate_run_dir(
-                manifest_path=args.manifest,
-                from_defaults=args.from_defaults,
-                resolution=args.resolution,
-                out=args.out,
-                data_root=data_root,
-                defaults_file=defaults_file,
-                base_config=args.catchem_base_config,
-                command=command,
-            )
-            logger.info("generated %d files under %s", len(written), args.out)
-            return 0
-        record = generate(
+        written = generate(
+            rung_name=args.rung,
+            ladder_file=repo_path(args.ladder or settings.ladder_file),
             manifest_path=args.manifest,
+            from_defaults=args.from_defaults,
+            resolution=args.resolution,
             out=args.out,
-            pets=args.pets,
-            regdecomp=None
-            if args.regdecomp is None
-            else (args.regdecomp[0], args.regdecomp[1]),
-            data_root=data_root,
-            defaults_file=defaults_file,
+            data_root=(args.data_root or Path.cwd()).resolve(),
+            defaults_file=None if args.defaults is None else repo_path(args.defaults),
             source_files=args.catchem_source_files,
             cece_omit=args.cece_omit,
+            diagnostics=False if args.no_catchem_diagnostics else None,
             command=command,
         )
     except (UsageError, cy.ConfigError, pydantic.ValidationError) as exc:
@@ -579,7 +543,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("%s", exc)
         logger.debug("traceback", exc_info=True)
         return 1
-    logger.info("generated %d files under %s", len(record.outputs), args.out)
+    logger.info("generated %d files under %s", len(written), args.out)
     return 0
 
 

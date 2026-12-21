@@ -47,15 +47,6 @@ include(catchem_build_tree)
 # CECE (the NUOPC cap, the core and HELM) from its build tree, likewise; defines CECE::cece_nuopc_cap.
 include(cece_build_tree)
 
-# The manifest clock the prototypes render into their configs (tools/defaults/manifest.yaml is the single
-# source; a mismatch between a run sequence and the mock data's step would otherwise go unnoticed).
-file(STRINGS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest.yaml _step_line REGEX "^  step_seconds:")
-string(REGEX REPLACE "^  step_seconds: *([0-9]+).*$" "\\1" STEP_SECONDS "${_step_line}")
-if(NOT STEP_SECONDS MATCHES "^[0-9]+$")
-  message(FATAL_ERROR "cannot read clock.step_seconds from tools/defaults/manifest.yaml (got '${_step_line}')")
-endif()
-message(STATUS "manifest coupling step: ${STEP_SECONDS} s")
-
 # The memory-per-PET ceilings' headroom (PROTOS_MEMORY_CEILING_HEADROOM_KB, 0 in the image): defines
 # protos_memory_ceiling() for the prototypes' log checks.
 include(memory_ceiling)
@@ -73,6 +64,8 @@ add_subdirectory(tests/superbuild)
 add_subdirectory(tests/memory_ceiling)
 add_subdirectory(tests/mockdata)
 add_subdirectory(tests/grid_probe)
+# The ladder's generate, stage and run registrations (protos_rung_set, protos_rung_run).
+include(rung)
 add_subdirectory(tests/genconfigs)
 add_subdirectory(protos/met_catchem)
 add_subdirectory(protos/cece_met)
@@ -82,9 +75,7 @@ add_subdirectory(protos/cece_met_catchem)
 # on every build, compared with configs/wm/catchem_cece_control/ by a ci test, refreshed by an explicit target.
 include(wm_config_set)
 protos_wm_config_set(
-  NAME catchem_cece_control
+  RUNG catchem_cece_control
   MANIFEST_DEFAULTS tools/defaults/manifest_realistic.yaml
-  GEN_DEFAULTS tools/defaults/gen_configs_realistic.yaml
-  BASE_CONFIG extern/CATChem/tests/Configs/Default/CATChem_new_config.yml
   RESOLUTION C96
 )

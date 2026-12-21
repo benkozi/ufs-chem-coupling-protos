@@ -1,4 +1,4 @@
-"""Staging a run directory for a checked-in weather-model configuration set (tools/stage_wm_run.py)."""
+"""Staging a run directory for a rung's configuration set (tools/stage_wm_run.py)."""
 
 import logging
 import shutil
@@ -9,6 +9,8 @@ import pytest
 import yaml
 
 from tools import driver_config as dc
+from tools import gen_configs as gc
+from tools import ladder as ld
 from tools import log
 from tools import manifest as mf
 from tools import stage_wm_run as sw
@@ -16,6 +18,8 @@ from tools.settings import get_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_SET = REPO_ROOT / "configs/wm/catchem_cece_control"
+LADDER = ld.Ladder.from_yaml(REPO_ROOT / "tools/defaults/ladder.yaml")
+MARKER = ".wm_run_staged"
 SET_YAML = (
     "cece.yaml",
     "CATChem_new_config.yml",
@@ -45,8 +49,11 @@ def inputs(tmp_path: Path) -> dict[str, Path]:
 
 
 def request(inputs: dict[str, Path], **changes: object) -> sw.StageRequest:
+    rung = LADDER.rung("catchem_cece_control")
     return sw.StageRequest.model_validate(
         {
+            "rung": rung,
+            "driver": LADDER.driver_for(rung),
             "config_set": CONFIG_SET,
             "out": inputs["out"],
             "manifest": inputs["manifest"],
@@ -61,6 +68,8 @@ def request(inputs: dict[str, Path], **changes: object) -> sw.StageRequest:
 
 def argv(inputs: dict[str, Path], *extra: str) -> list[str]:
     return [
+        "--rung",
+        "catchem_cece_control",
         "--set",
         str(CONFIG_SET),
         "--out",
@@ -228,6 +237,10 @@ def test_missing_inputs_are_refused_by_name(inputs: dict[str, Path]) -> None:
         sw.stage(request(inputs, extdata=inputs["extdata"] / "nope"))
     with pytest.raises(pydantic.ValidationError, match="streams"):
         request(inputs, streams=inputs["extdata"])
+    # without --extdata the link goes to the manifest's own directory
+    assert request(inputs, extdata=None).links == {
+        "ExtData": inputs["manifest"].resolve().parent / "ExtData"
+    }
     with pytest.raises(sw.StageError, match=r"cece\.yaml is not in the set"):
         sw.stage(request(inputs, config_set=inputs["extdata"]))
 
@@ -241,7 +254,7 @@ def test_cli_stages_and_verifies(
     assert "staged" in caplog.text
     assert "is the set, unmodified" in caplog.text
     text = (inputs["out"] / "ufs.configure").read_text()
-    # defaults: 6 PETs, the prototype named after the set, the working directory as the data root
+    # defaults: 6 PETs, the rung's prototype, the working directory as the data root
     assert "CHM_petlist_bounds:             0 5" in text
     assert "prototype: wm_catchem_cece_control" in text
     assert f"data_root: {Path.cwd().resolve()}" in text
@@ -296,3 +309,291 @@ def test_cli_usage_and_input_errors(
         gone = dict(inputs, extdata=inputs["extdata"] / "nope")
         assert sw.main(argv(gone)) == 1
     assert "does not exist" in caplog.text
+
+
+# --- issue #21: every rung is staged ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def analytic(tmp_path: Path) -> dict[str, Path]:
+    """The analytic C48 manifest as make_mock_data leaves it (its inventories directory beside it), and a data root."""
+    manifest = mf.default_manifest(
+        resolution="C48", out_dir=Path("data/C48"), command="test"
+    )
+    path = tmp_path / "data" / "C48" / "manifest.yaml"
+    manifest.to_yaml(path)
+    (path.parent / "inventories").mkdir()
+    return {"manifest": path, "root": tmp_path, "out": tmp_path / "run"}
+
+
+def generated(analytic: dict[str, Path], rung: str) -> Path:
+    out = analytic["root"] / "gen" / rung
+    args = ["--rung", rung, "--manifest", str(analytic["manifest"])]
+    args += ["--data-root", str(analytic["root"]), "--out", str(out)]
+    assert gc.main(args) == 0
+    return out
+
+
+def rung_argv(analytic: dict[str, Path], rung: str, *extra: str) -> list[str]:
+    return [
+        "--rung",
+        rung,
+        "--set",
+        str(generated(analytic, rung)),
+        "--out",
+        str(analytic["out"]),
+        "--manifest",
+        str(analytic["manifest"]),
+        "--data-root",
+        str(analytic["root"]),
+        *extra,
+    ]
+
+
+def prototype_keys(run: Path) -> dict[str, str]:
+    tail = (run / "ufs.configure").read_text().partition(sw.DELIMITER)[2]
+    return dict(
+        line.split(": ", 1)
+        for line in tail.splitlines()
+        if ": " in line and not line.startswith(" ")
+    )
+
+
+def hosted_table(run: Path) -> list[str]:
+    tail = (run / "ufs.configure").read_text().partition(sw.DELIMITER)[2]
+    if "met_hosted_imports::" not in tail:
+        return []
+    table = tail.partition("met_hosted_imports::\n")[2].partition("::\n")[0]
+    return [line.strip() for line in table.splitlines()]
+
+
+def test_the_met_catchem_rung_is_staged_without_cece(analytic: dict[str, Path]) -> None:
+    assert sw.main(rung_argv(analytic, "met_catchem")) == 0
+    run = analytic["out"]
+    # no cece.yaml, no fragment, no emission map, no link: the rung reads no file
+    assert sorted(p.name for p in run.iterdir()) == sorted(
+        [
+            MARKER,
+            "CATChem_field_mapping.yml",
+            "CATChem_new_config.yml",
+            "CATChem_species.yml",
+            "fd.yaml",
+            "ufs.configure",
+        ]
+    )
+    assert prototype_keys(run) == {
+        "prototype": "met_catchem",
+        "manifest": str(analytic["manifest"].resolve()),
+        "data_root": str(analytic["root"].resolve()),
+        "field_dictionary": "fd.yaml",
+        "grid_source": "mosaic",
+    }
+    assert hosted_table(run) == []
+    # without a fragment the dictionary is the base dictionary
+    base = dc.load_field_dictionary(REPO_ROOT / get_settings().base_field_dictionary)
+    assert dc.load_field_dictionary(run / "fd.yaml") == base
+    head = (run / "ufs.configure").read_text().partition(sw.DELIMITER)[0]
+    assert "EARTH_component_list: ATM CHM\n" in head
+    assert "CECE" not in head
+    assert sw.main(rung_argv(analytic, "met_catchem", "--verify")) == 0
+
+
+def test_the_cece_met_rung_is_staged_without_catchem(analytic: dict[str, Path]) -> None:
+    assert sw.main(rung_argv(analytic, "cece_met")) == 0
+    run = analytic["out"]
+    assert sorted(p.name for p in run.iterdir()) == sorted(
+        [
+            MARKER,
+            "cece.yaml",
+            "fd.yaml",
+            "fd_extemis.yaml",
+            "inventories",
+            "ufs.configure",
+        ]
+    )
+    # the data directory the set's paths start with, from the manifest's directory
+    assert (run / "inventories").is_symlink()
+    assert (run / "inventories").resolve() == (
+        analytic["manifest"].resolve().parent / "inventories"
+    )
+    keys = prototype_keys(run)
+    assert keys["prototype"] == "cece_met"
+    # MET builds its export list from CATChem's field mapping in every run: the set has none, so the block
+    # names the submodule's
+    mapping = REPO_ROOT / get_settings().catchem_field_mapping
+    assert keys["catchem_field_mapping_file"] == str(mapping)
+    assert mapping.is_file()
+    # the hosted import the conservation check reads, with the inventory it is regridded from
+    inventory = analytic["root"].resolve() / "data/C48/inventories/anthro.nc"
+    assert hosted_table(run) == [f"extemis_anthro_NO anthro NO {inventory}"]
+    # the template has the weather model's sequence; the driver adds `CECE -> ATM`
+    assert "CECE -> ATM" not in (run / "ufs.configure").read_text()
+    assert sw.main(rung_argv(analytic, "cece_met", "--verify")) == 0
+
+
+def test_the_three_component_rung_is_staged_with_its_hosted_import(
+    analytic: dict[str, Path],
+) -> None:
+    assert sw.main(rung_argv(analytic, "cece_met_catchem")) == 0
+    run = analytic["out"]
+    assert sorted(p.name for p in run.iterdir()) == sorted(
+        [
+            MARKER,
+            "CATChem_emission.yml",
+            "CATChem_field_mapping.yml",
+            "CATChem_new_config.yml",
+            "CATChem_species.yml",
+            "cece.yaml",
+            "fd.yaml",
+            "fd_extemis.yaml",
+            "inventories",
+            "ufs.configure",
+        ]
+    )
+    assert "catchem_field_mapping_file" not in prototype_keys(run)
+    assert [row.split()[:3] for row in hosted_table(run)] == [
+        ["extemis_anthro_SO2", "anthro", "SO2"]
+    ]
+    assert sw.main(rung_argv(analytic, "cece_met_catchem", "--verify")) == 0
+
+
+def test_the_decomposition_and_the_grid_source_are_staging_options(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    analytic_grid = sw.GridSource.ANALYTIC.value
+    extra = ["--pets", "24", "--regdecomp", "2", "2", "--grid-source", analytic_grid]
+    assert sw.main(rung_argv(analytic, "cece_met", *extra)) == 0
+    keys = prototype_keys(analytic["out"])
+    assert keys["regdecomp_per_tile"] == "2 2"
+    assert keys["grid_source"] == analytic_grid == "analytic"
+    text = (analytic["out"] / "ufs.configure").read_text()
+    assert "CECE_petlist_bounds:            0 23" in text
+    # one set serves every PET count
+    assert sw.main(rung_argv(analytic, "cece_met", *extra, "--verify")) == 0
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        bad = ["--pets", "24", "--regdecomp", "1", "2"]
+        assert sw.main(rung_argv(analytic, "cece_met", *bad)) == 2
+    assert "regdecomp 1 x 2 must equal the PET count per tile 4" in caplog.text
+
+
+def test_the_two_faults_change_the_driver_configuration_only(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    assert sw.main(rung_argv(analytic, "cece_met", "--fault", "component_order")) == 0
+    text = (analytic["out"] / "ufs.configure").read_text()
+    assert "EARTH_component_list: CECE ATM\n" in text
+    assert "    ATM phase1\n    CECE\n    ATM phase2\n" in text
+    assert sw.main(rung_argv(analytic, "cece_met", "--fault", "phase_order")) == 0
+    text = (analytic["out"] / "ufs.configure").read_text()
+    assert "EARTH_component_list: ATM CECE\n" in text
+    assert "    ATM phase2\n    CECE\n    ATM phase1\n" in text
+    # such a directory is not the set: it is not verified, and verifying it anyway names the difference
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        args = rung_argv(analytic, "cece_met", "--fault", "phase_order", "--verify")
+        assert sw.main(args) == 2
+        assert "--verify does not take --fault" in caplog.text
+        assert sw.main(rung_argv(analytic, "cece_met", "--verify")) == 1
+        assert "does not start with the filled ufs.configure.atm_cece.IN" in caplog.text
+        # a fault needs the component it misplaces
+        args = rung_argv(analytic, "met_catchem", "--fault", "component_order")
+        assert sw.main(args) == 2
+        assert "fault component_order needs CECE" in caplog.text
+
+
+def rung_request(
+    analytic: dict[str, Path], name: str, **changes: object
+) -> sw.StageRequest:
+    spec = LADDER.rung(name)
+    return sw.StageRequest.model_validate(
+        {
+            "rung": spec,
+            "driver": LADDER.driver_for(spec),
+            "config_set": generated(analytic, name),
+            "out": analytic["out"],
+            "manifest": analytic["manifest"],
+            "pets": 6,
+            "prototype": spec.prototype,
+            "data_root": analytic["root"],
+        }
+        | changes
+    )
+
+
+def test_a_hosted_import_is_a_manifest_variable_the_set_exports(
+    analytic: dict[str, Path],
+) -> None:
+    spec = LADDER.rung("cece_met")
+    unknown = spec.model_copy(update={"hosted_imports": ["ship/NO"]})
+    with pytest.raises(
+        sw.StageError, match="ship/NO is not a variable of the manifest"
+    ):
+        sw.stage(rung_request(analytic, "cece_met", rung=unknown))
+    # a variable of the manifest that this set's cece.yaml leaves out
+    absent = spec.model_copy(update={"hosted_imports": ["anthro/SO2"]})
+    with pytest.raises(
+        sw.StageError,
+        match=r"anthro/SO2: extemis_anthro_SO2 is not an export of the set's cece\.yaml",
+    ):
+        sw.stage(rung_request(analytic, "cece_met", rung=absent))
+    assert not analytic["out"].exists()
+
+
+def test_only_relative_data_paths_are_linked(analytic: dict[str, Path]) -> None:
+    changed = analytic["root"] / "changed"
+    shutil.copytree(generated(analytic, "cece_met"), changed)
+    cece = changed / "cece.yaml"
+    cece.write_text(cece.read_text().replace("inventories/anthro.nc", "/abs/anthro.nc"))
+    assert rung_request(analytic, "cece_met", config_set=changed).links == {}
+    cece.write_text(cece.read_text().replace("/abs/anthro.nc", "anthro.nc"))
+    assert rung_request(analytic, "cece_met", config_set=changed).links == {}
+    cece.write_text("driver: 1\n")
+    with pytest.raises(sw.StageError, match="is not a CECE configuration"):
+        sw.stage(rung_request(analytic, "cece_met", config_set=changed))
+
+
+def test_a_missing_data_directory_is_refused_by_name(analytic: dict[str, Path]) -> None:
+    (analytic["manifest"].parent / "inventories").rmdir()
+    with pytest.raises(sw.StageError, match=r"inventories directory .* does not exist"):
+        sw.stage(rung_request(analytic, "cece_met"))
+
+
+def test_an_unreadable_manifest_or_ladder_is_reported(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    args = rung_argv(analytic, "met_catchem")
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert sw.main(["--rung", "atm_only", *args[2:]]) == 2
+        assert "no rung 'atm_only'" in caplog.text
+        assert sw.main([*args, "--ladder", str(analytic["root"] / "none.yaml")]) == 2
+        assert "none.yaml" in caplog.text
+        analytic["manifest"].write_text("clock: {}\n")
+        assert sw.main(args) == 1
+        assert f"manifest {analytic['manifest']}" in caplog.text
+
+
+def test_the_realistic_rung_links_extdata_and_needs_its_daily_files(
+    realistic_data: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    inputs = {"manifest": realistic_data, "root": tmp_path, "out": tmp_path / "run"}
+    rung = "cece_met_catchem_realistic"
+    assert sw.main(rung_argv(inputs, rung)) == 0
+    run = inputs["out"]
+    assert [p.name for p in run.iterdir() if p.is_symlink()] == ["ExtData"]
+    assert (run / "ExtData").resolve() == (realistic_data.parent / "ExtData").resolve()
+    rows = hosted_table(run)
+    assert [row.split()[:3] for row in rows] == [
+        ["extemis_anthro1_SO2", "anthro1", "SO2"],
+        ["extemis_dust_sep", "dust", "sep"],
+    ]
+    # a daily series is hosted by its date-token pattern, one token
+    assert rows[0].endswith("CEDS/v2019/%y4/CEDS.2019.emis.%y4%m2%d2.nc")
+    assert sw.main(rung_argv(inputs, rung, "--verify")) == 0
+    # CECE expands the pattern at run time: a day the run needs must be there before it starts
+    (
+        tmp_path
+        / "data/C48_realistic/ExtData/QFED/2021/03/qfed2.emis_so2.006.20210324.nc4"
+    ).unlink()
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert sw.main(rung_argv(inputs, rung)) == 1
+    assert "20210324" in caplog.text
+    assert "daily file" in caplog.text

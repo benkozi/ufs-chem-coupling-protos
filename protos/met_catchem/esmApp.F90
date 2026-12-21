@@ -1,6 +1,6 @@
 !> esmApp: the prototype driver's program (met_catchem, cece_met: the config's `prototype:` names it).
 !!
-!!   esmApp [esm.configure]              run (the config defaults to ./esm.configure)
+!!   esmApp [ufs.configure]              run (the config defaults to ./ufs.configure, what tools/stage_wm_run.py stages)
 !!   esmApp --dump-manifest <manifest>   print every manifest value the components read, then exit
 !!
 !! The field dictionary named in the config is loaded before the driver exists; on success PET 0 prints
@@ -32,7 +32,7 @@ program esmApp
   call ESMF_VMGet(vm, localPet=local_pet, rc=rc)
   call check(rc, "ESMF_VMGet", __LINE__)
 
-  config_file = "esm.configure"
+  config_file = "ufs.configure"
   if (command_argument_count() >= 1) then
     call get_command_argument(1, arg)
     if (trim(arg) == "--dump-manifest") then

@@ -14,12 +14,12 @@ from tools import manifest as mf
 from tools.settings import get_settings
 
 # sha256 of the canonical JSON dump of GenDefaults from tools/defaults/gen_configs.yaml (task 5; task 6 added
-# hosted_imports anthro/SO2, `CECE -> MET` in run_sequence, catchem_units, diagnostics off, Verbosity low; the
-# performance task cece_amio; issue #18 the model defaults scale_factor, inactive and time_interpolation, the file unchanged;
-# issue #16 the labels ATM and CHM and the weather model's two-phase order in run_sequence, and the
-# model field wm_driver, null here; CECE#202 cece_amio prefetch_depth 0 and the new staging_max_idle_bytes 0;
-# the category fields diurnal_bb and use_oc_fbb, false here, the file unchanged).
-GEN_DEFAULTS_DIGEST = "3e591ec400d1a6cd84618ee4e61545698cce1f82806fd663d020ae27b927f762"
+# catchem_units and diagnostics off; the performance task cece_amio; issue #18 the model defaults scale_factor,
+# inactive and time_interpolation, the file unchanged; CECE#202 cece_amio prefetch_depth 0 and the new
+# staging_max_idle_bytes 0; the category fields diurnal_bb and use_oc_fbb, false here, the file unchanged;
+# issue #21 moved prototype, verbosity, processes, run_sequence, hosted_imports and wm_driver to the ladder).
+ANALYTIC_GEN_DEFAULTS = Path("tools/defaults/gen_configs.yaml")
+GEN_DEFAULTS_DIGEST = "a4db32a5620b15baa449ab3fc70ed84f473e98cdab198c370525bd0ff3a40600"
 
 
 def test_every_field_of_every_model_has_a_description() -> None:
@@ -36,7 +36,7 @@ def test_every_field_of_every_model_has_a_description() -> None:
 
 
 def test_checked_in_defaults_cover_every_manifest_category_and_variable() -> None:
-    defaults = gd.GenDefaults.from_yaml(get_settings().gen_defaults_file)
+    defaults = gd.GenDefaults.from_yaml(ANALYTIC_GEN_DEFAULTS)
     manifest_defaults = mf.ManifestDefaults.from_yaml(get_settings().defaults_file)
     assert set(defaults.categories) == set(manifest_defaults.categories)
     for name, category in manifest_defaults.categories.items():
@@ -44,19 +44,6 @@ def test_checked_in_defaults_cover_every_manifest_category_and_variable() -> Non
     assert defaults.categories["gmi"].apply_method == "replace"
     assert defaults.categories["anthro"].apply_method == "add"
     assert defaults.categories["fire"].vertical_dist == "Ppbl"
-    assert defaults.processes == ["seasalt"]
-    # The ufs-weather-model's sequence with CECE (ATM's two run phases around the chemistry), plus the one
-    # connector that feeds ATM's hosted totals.
-    assert defaults.run_sequence == [
-        "ATM phase1",
-        "CECE",
-        "ATM -> CHM",
-        "CECE -> CHM",
-        "CHM",
-        "CHM -> ATM",
-        "CECE -> ATM",
-        "ATM phase2",
-    ]
     # No look-ahead and nothing kept on released buffers: a stream's reads leave no AMIO memory behind (CECE#202)
     assert defaults.cece_amio == gd.CeceAmio(
         worker_threads=1,
@@ -94,7 +81,7 @@ def test_amio_look_ahead_and_idle_bound_ranges() -> None:
 
 
 def test_checked_in_defaults_are_pinned() -> None:
-    defaults = gd.GenDefaults.from_yaml(get_settings().gen_defaults_file)
+    defaults = gd.GenDefaults.from_yaml(ANALYTIC_GEN_DEFAULTS)
     canonical = json.dumps(
         defaults.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
     )
@@ -109,7 +96,7 @@ def test_map_and_scale_lengths_must_agree() -> None:
 
 
 def test_unknown_keys_are_rejected(tmp_path: Path) -> None:
-    doc = yaml.safe_load(get_settings().gen_defaults_file.read_text())
+    doc = yaml.safe_load(ANALYTIC_GEN_DEFAULTS.read_text())
     doc["categories"]["anthro"]["colour"] = "red"
     path = tmp_path / "gen.yaml"
     path.write_text(yaml.safe_dump(doc))
@@ -162,10 +149,6 @@ def test_realistic_defaults_cover_every_realistic_manifest_variable() -> None:
     assert (so2.map, so2.scale) == (["so2", "so4"], [0.97, 0.045])
     assert defaults.categories["dust"].variables["sep"].map == ["MET_SSM"]
     assert defaults.categories["fengsha"].variables["PC"].map == ["MET_RDRAG"]
-    assert [(h.category, h.variable) for h in defaults.hosted_imports] == [
-        ("anthro1", "SO2"),
-        ("dust", "sep"),
-    ]
     # the production config's time_interpolation: absent (none) holds a record, linear blends two
     held = {n for n, c in defaults.categories.items() if c.time_interpolation == "none"}
     assert held == {"anthro1", "anthro2", "ship", "gmi"}
@@ -180,15 +163,7 @@ def test_realistic_defaults_cover_every_realistic_manifest_variable() -> None:
 
 
 def test_the_two_defaults_files_agree_on_the_shared_keys() -> None:
-    analytic = gd.GenDefaults.from_yaml(get_settings().gen_defaults_file)
+    analytic = gd.GenDefaults.from_yaml(ANALYTIC_GEN_DEFAULTS)
     realistic = gd.GenDefaults.from_yaml(REALISTIC_GEN_DEFAULTS)
-    for key in (
-        "prototype",
-        "verbosity",
-        "processes",
-        "seasalt_scheme",
-        "run_sequence",
-        "cece_amio",
-        "diagnostics",
-    ):
+    for key in ("seasalt_scheme", "cece_amio", "diagnostics"):
         assert getattr(analytic, key) == getattr(realistic, key), key

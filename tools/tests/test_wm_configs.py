@@ -1,18 +1,18 @@
-"""The weather-model configuration set: gen_configs in the run-directory layout (issue #16)."""
+"""The configuration sets of the ladder: each rung's files, pathways and driver template; the checked-in set (issues #16, #21)."""
 
 import logging
 import re
 from pathlib import Path
 
-import pydantic
 import pytest
 import yaml
 
+from tools import catchem_yaml as cy
 from tools import gen_configs as gc
 from tools import gen_defaults as gd
+from tools import ladder as ld
 from tools import log
 from tools import manifest as mf
-from tools.settings import get_settings
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_DEFAULTS = REPO_ROOT / "tools/defaults/manifest_realistic.yaml"
@@ -21,6 +21,8 @@ BASE_CONFIG = REPO_ROOT / "extern/CATChem/tests/Configs/Default/CATChem_new_conf
 PRODUCTION_MAP = REPO_ROOT / "extern/CATChem/tests/Configs/Default/CATChem_emission.yml"
 # tests/parm/ufs.configure.atmaero.IN of ufs-community/ufs-weather-model at 5651397 (develop, 2026-10-22)
 WM_TEMPLATE = Path(__file__).parent / "fixtures" / "ufs.configure.atmaero.IN"
+ANALYTIC_MANIFEST_DEFAULTS = REPO_ROOT / "tools/defaults/manifest.yaml"
+LADDER = REPO_ROOT / "tools/defaults/ladder.yaml"
 SET_NAMES = (
     "cece.yaml",
     "CATChem_new_config.yml",
@@ -29,6 +31,45 @@ SET_NAMES = (
     "fd_extemis.yaml",
     "ufs.configure.atmaero_cece.IN",
 )
+# The exact files of every rung's set, and the manifest defaults its data come from (issue #21).
+RUNG_FILES = {
+    "met_catchem": (
+        "CATChem_new_config.yml",
+        "CATChem_field_mapping.yml",
+        "ufs.configure.atmaero.IN",
+    ),
+    "cece_met": ("cece.yaml", "fd_extemis.yaml", "ufs.configure.atm_cece.IN"),
+    "cece_met_catchem": SET_NAMES,
+    "cece_met_catchem_realistic": SET_NAMES,
+    "catchem_cece_control": SET_NAMES,
+}
+RUNG_MANIFEST_DEFAULTS = {
+    "met_catchem": ANALYTIC_MANIFEST_DEFAULTS,
+    "cece_met": ANALYTIC_MANIFEST_DEFAULTS,
+    "cece_met_catchem": ANALYTIC_MANIFEST_DEFAULTS,
+    "cece_met_catchem_realistic": MANIFEST_DEFAULTS,
+    "catchem_cece_control": MANIFEST_DEFAULTS,
+}
+# The CATChem processes each rung's science config switches, and how: nuopc is on, off is off.
+RUNG_PATHWAYS = {
+    "met_catchem": {"seasalt": True, "extemis": False},
+    "cece_met": {},
+    "cece_met_catchem": {"seasalt": True, "extemis": True},
+    "cece_met_catchem_realistic": {"seasalt": True, "extemis": True},
+    "catchem_cece_control": dict.fromkeys(
+        (
+            "extemis",
+            "seasalt",
+            "dust",
+            "drydep",
+            "wetdep",
+            "settling",
+            "so4chem",
+            "carbchem",
+        ),
+        True,
+    ),
+}
 
 
 @pytest.fixture(autouse=True)
@@ -36,34 +77,47 @@ def _configured_logger() -> None:
     log.configure("INFO")
 
 
-def run_dir(out: Path, *extra: str) -> int:
-    return gc.main(
-        [
-            "--from-defaults",
-            str(MANIFEST_DEFAULTS),
-            "--defaults",
-            str(GEN_DEFAULTS),
-            "--layout",
-            "run-dir",
-            "--catchem-base-config",
-            str(BASE_CONFIG),
-            "--out",
-            str(out),
-            *extra,
-        ]
-    )
+def generate(out: Path, *extra: str, rung: str = "catchem_cece_control") -> int:
+    """The rung's set from its checked-in manifest defaults: no mock data."""
+    source = ["--from-defaults", str(RUNG_MANIFEST_DEFAULTS[rung])]
+    return gc.main(["--rung", rung, *source, "--out", str(out), *extra])
 
 
 @pytest.fixture
 def wm_set(tmp_path: Path) -> Path:
     out = tmp_path / "set"
-    assert run_dir(out) == 0
+    assert generate(out) == 0
     return out
 
 
-def test_the_set_is_six_files_and_nothing_else(wm_set: Path) -> None:
-    # no esm.configure, no generation record (time stamp, absolute paths)
-    assert sorted(p.name for p in wm_set.iterdir()) == sorted(SET_NAMES)
+@pytest.mark.parametrize("rung", list(RUNG_FILES))
+def test_each_rung_is_exactly_its_files(rung: str, tmp_path: Path) -> None:
+    # no driver config of the prototype's, no generation record, and nothing of a component the rung lacks
+    out = tmp_path / "set"
+    assert generate(out, rung=rung) == 0
+    assert sorted(p.name for p in out.iterdir()) == sorted(RUNG_FILES[rung])
+
+
+def test_the_tables_here_are_the_ladders() -> None:
+    ladder = ld.Ladder.from_yaml(LADDER)
+    assert list(ladder.rungs) == list(RUNG_FILES)
+    for name, rung in ladder.rungs.items():
+        assert {p: rung.runs(p) for p in rung.pathways} == RUNG_PATHWAYS[name], name
+
+
+@pytest.mark.parametrize("rung", list(RUNG_FILES))
+def test_the_activate_flags_are_the_pathways(rung: str, tmp_path: Path) -> None:
+    out = tmp_path / "set"
+    assert generate(out, rung=rung) == 0
+    science = out / "CATChem_new_config.yml"
+    if not RUNG_PATHWAYS[rung]:
+        # a rung without CHM switches no process and writes no science config
+        assert not science.exists()
+        return
+    processes = yaml.safe_load(science.read_text())["processes"]
+    assert {
+        name: block["activate"] for name, block in processes.items()
+    } == RUNG_PATHWAYS[rung]
 
 
 def test_no_file_names_a_place_on_this_machine(wm_set: Path, tmp_path: Path) -> None:
@@ -86,7 +140,7 @@ def test_every_file_says_where_it_came_from(wm_set: Path) -> None:
 
 def test_two_runs_are_byte_identical(wm_set: Path, tmp_path: Path) -> None:
     again = tmp_path / "again"
-    assert run_dir(again) == 0
+    assert generate(again) == 0
     for name in SET_NAMES:
         assert (again / name).read_bytes() == (wm_set / name).read_bytes(), name
 
@@ -239,28 +293,91 @@ def test_mapping_and_dictionary_fragment(wm_set: Path) -> None:
     assert all(e["canonical_units"] for e in entries)
 
 
-def without_cece(text: str) -> str:
-    """The template with the generator's header, the CECE block and the CECE run-sequence lines taken out."""
-    body = text.split("\n\n", 1)[1]
-    body = re.sub(r"# CECE #\n(?:.+\n)+\n", "", body)
-    body = body.replace(
-        "EARTH_component_list: ATM CHM CECE", "EARTH_component_list: ATM CHM"
-    )
-    return "".join(
-        line for line in body.splitlines(keepends=True) if "CECE" not in line
-    )
+def components_of(text: str) -> set[str]:
+    listed = re.search(r"(?m)^EARTH_component_list: (.+)$", text)
+    assert listed is not None
+    return set(listed.group(1).split())
+
+
+def without(text: str, labels: set[str]) -> str:
+    """A driver template with every line of the given components taken out.
+
+    That is their `# <LABEL> #` block, the run-sequence lines that name them, and their token in
+    EARTH_component_list.
+    """
+    for label in labels:
+        text = re.sub(rf"# {label} #\n(?:.+\n)+\n", "", text)
+    kept = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith("EARTH_component_list:"):
+            names = [c for c in line.split()[1:] if c not in labels]
+            line = f"EARTH_component_list: {' '.join(names)}\n"
+        elif line.startswith("    "):
+            named = {part.split()[0] for part in line.split("->")}
+            if named & labels:
+                continue
+        kept.append(line)
+    return "".join(kept)
+
+
+def assert_template_rule(template: str) -> None:
+    """The rule of issue #21, read both ways: the two files differ by the lines of the components one of them lacks."""
+    ours = template.split("\n\n", 1)[1]  # the generator's header goes
+    theirs = WM_TEMPLATE.read_text()
+    a, b = components_of(ours), components_of(theirs)
+    assert without(ours, a - b) == without(theirs, b - a)
+
+
+@pytest.mark.parametrize(
+    ("rung", "components"),
+    [
+        ("met_catchem", "ATM CHM"),
+        ("cece_met", "ATM CECE"),
+        ("cece_met_catchem", "ATM CHM CECE"),
+        ("cece_met_catchem_realistic", "ATM CHM CECE"),
+        ("catchem_cece_control", "ATM CHM CECE"),
+    ],
+)
+def test_each_driver_template_is_the_weather_models_by_components(
+    rung: str, components: str, tmp_path: Path
+) -> None:
+    out = tmp_path / "set"
+    assert generate(out, rung=rung) == 0
+    text = (out / RUNG_FILES[rung][-1]).read_text()
+    assert f"EARTH_component_list: {components}\n" in text
+    for label in components.split():
+        for key in ("model", "petlist_bounds", "omp_num_threads"):
+            assert f"@[{label.lower()}_{key}]" in text
+    assert_template_rule(text)
+
+
+def test_the_atm_chm_template_is_the_weather_models_file(tmp_path: Path) -> None:
+    out = tmp_path / "set"
+    assert generate(out, rung="met_catchem") == 0
+    text = (out / "ufs.configure.atmaero.IN").read_text()
+    # nothing to take out of either side: the file itself under the generator's header
+    assert text.split("\n\n", 1)[1] == WM_TEMPLATE.read_text()
+
+
+def test_the_template_rule_catches_a_line_of_its_own() -> None:
+    # the rule's failure cases: a prototype-only key, and a connector the weather model's sequence lacks
+    template = "# header\n\n" + WM_TEMPLATE.read_text()
+    assert_template_rule(template)
+    with pytest.raises(AssertionError):
+        assert_template_rule(template + "prototype: p\n")
+    with pytest.raises(AssertionError):
+        assert_template_rule(
+            template.replace("    ATM phase2\n", "    CHM -> ATM\n    ATM phase2\n")
+        )
 
 
 def test_the_driver_template_is_the_weather_models_plus_cece(wm_set: Path) -> None:
     text = (wm_set / "ufs.configure.atmaero_cece.IN").read_text()
-    assert "EARTH_component_list: ATM CHM CECE\n" in text
     assert (
         "runSeq::\n  @@[coupling_interval_sec]\n    ATM phase1\n    CECE\n    ATM -> CHM\n    CECE -> CHM\n"
         "    CHM\n    CHM -> ATM\n    ATM phase2\n  @\n::\n"
     ) in text
-    for placeholder in ("cece_model", "cece_petlist_bounds", "cece_omp_num_threads"):
-        assert f"@[{placeholder}]" in text
-    assert without_cece(text) == WM_TEMPLATE.read_text()
+    assert without(text.split("\n\n", 1)[1], {"CECE"}) == WM_TEMPLATE.read_text()
 
 
 def test_a_manifest_gives_the_same_set_as_its_defaults(
@@ -276,22 +393,8 @@ def test_a_manifest_gives_the_same_set_as_its_defaults(
     path = tmp_path / "data" / "C96_realistic" / "manifest.yaml"
     manifest.to_yaml(path)
     out = tmp_path / "from_manifest"
-    args = [
-        "--manifest",
-        str(path),
-        "--data-root",
-        str(tmp_path),
-        "--defaults",
-        str(GEN_DEFAULTS),
-    ]
-    args += [
-        "--layout",
-        "run-dir",
-        "--catchem-base-config",
-        str(BASE_CONFIG),
-        "--out",
-        str(out),
-    ]
+    args = ["--rung", "catchem_cece_control", "--manifest", str(path)]
+    args += ["--data-root", str(tmp_path), "--out", str(out)]
     assert gc.main(args) == 0
     for name in SET_NAMES:
         ours = (out / name).read_text().split("\n\n", 1)[1]
@@ -299,194 +402,71 @@ def test_a_manifest_gives_the_same_set_as_its_defaults(
         assert ours == theirs, name
 
 
-def test_without_a_base_config_and_a_driver_block(tmp_path: Path) -> None:
-    # the analytic defaults carry no wm_driver: five files, the prototype's reduced science config
+def test_the_analytic_rungs_write_the_reduced_science_config(tmp_path: Path) -> None:
     out = tmp_path / "analytic"
-    args = [
-        "--from-defaults",
-        str(get_settings().defaults_file),
-        "--layout",
-        "run-dir",
-        "--out",
-        str(out),
-    ]
-    assert gc.main(args) == 0
-    assert sorted(p.name for p in out.iterdir()) == sorted(SET_NAMES[:-1])
+    assert generate(out, rung="cece_met_catchem") == 0
     science = yaml.safe_load((out / "CATChem_new_config.yml").read_text())
     assert science["simulation"]["species_filename"] == "./CATChem_species.yml"
     assert science["simulation"]["emission_filename"] == "./CATChem_emission.yml"
     assert list(science["run_phases"]) == ["proto"]
+    assert list(science["processes"]) == ["seasalt", "extemis"]
     cece = yaml.safe_load((out / "cece.yaml").read_text())
     assert cece["cece_data"]["streams"][0]["file"] == "inventories/anthro.nc"
+    head = (out / "cece.yaml").read_text().splitlines()[:4]
+    assert "# Generator defaults: tools/defaults/gen_configs.yaml" in head
+    assert "# Manifest defaults: tools/defaults/manifest.yaml" in head
 
 
-@pytest.mark.parametrize(
-    ("args", "message"),
-    [
-        (
-            ["--from-defaults", str(MANIFEST_DEFAULTS), "--pets", "6"],
-            "--from-defaults needs --layout run-dir",
-        ),
-        (
-            [
-                "--from-defaults",
-                str(MANIFEST_DEFAULTS),
-                "--layout",
-                "run-dir",
-                "--cece-omit",
-                "fire/biomass",
-            ],
-            "run-dir",
-        ),
-        (
-            [
-                "--from-defaults",
-                str(MANIFEST_DEFAULTS),
-                "--layout",
-                "run-dir",
-                "--catchem-source-files",
-            ],
-            "run-dir",
-        ),
-        (
-            [
-                "--from-defaults",
-                str(MANIFEST_DEFAULTS),
-                "--layout",
-                "run-dir",
-                "--pets",
-                "6",
-            ],
-            "--pets",
-        ),
-    ],
-)
-def test_options_that_do_not_combine(
-    args: list[str], message: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
-        assert (
-            gc.main(
-                [*args, "--defaults", str(GEN_DEFAULTS), "--out", str(tmp_path / "o")]
-            )
-            == 2
-        )
-    assert message in caplog.text
-
-
-def test_absolute_layout_keeps_its_rules(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    manifest = mf.default_manifest(
-        resolution="C48", out_dir=Path("data/C48"), command="test"
-    )
-    path = tmp_path / "data" / "C48" / "manifest.yaml"
-    manifest.to_yaml(path)
-    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
-        assert gc.main(["--manifest", str(path), "--out", str(tmp_path / "o")]) == 2
-        assert "--pets" in caplog.text
-        base = ["--manifest", str(path), "--out", str(tmp_path / "o"), "--pets", "6"]
-        assert gc.main([*base, "--catchem-base-config", str(BASE_CONFIG)]) == 2
-        assert "--catchem-base-config needs --layout run-dir" in caplog.text
-    for both in (
-        [],
-        ["--manifest", str(path), "--from-defaults", str(MANIFEST_DEFAULTS)],
-    ):
-        with pytest.raises(SystemExit):
-            gc.main([*both, "--out", str(tmp_path / "o"), "--pets", "6"])
-
-
-def test_a_manifest_outside_its_run_directory_is_refused(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    manifest = mf.default_manifest(
-        resolution="C48", out_dir=Path("data/C48"), command="test"
-    )
-    path = tmp_path / "elsewhere" / "manifest.yaml"
-    manifest.to_yaml(path)
-    args = [
-        "--manifest",
-        str(path),
-        "--data-root",
-        str(tmp_path),
-        "--layout",
-        "run-dir",
-        "--out",
-        str(tmp_path / "o"),
-    ]
-    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
-        assert gc.main(args) == 2
-    assert "is not under the manifest's directory" in caplog.text
+def ladder_with_base(tmp_path: Path, base: Path) -> Path:
+    doc = yaml.safe_load(LADDER.read_text())
+    doc["rungs"]["catchem_cece_control"]["catchem_base_config"] = str(base)
+    path = tmp_path / "ladder.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return path
 
 
 def test_a_missing_base_config_is_a_usage_error(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    ladder = ladder_with_base(tmp_path, tmp_path / "none.yml")
     with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
-        assert (
-            run_dir(tmp_path / "o", "--catchem-base-config", str(tmp_path / "none.yml"))
-            == 2
-        )
+        assert generate(tmp_path / "o", "--ladder", str(ladder)) == 2
     assert "none.yml" in caplog.text
     broken = tmp_path / "broken.yml"
     broken.write_text("simulation: {}\n")
+    ladder = ladder_with_base(tmp_path, broken)
     with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
-        assert run_dir(tmp_path / "o", "--catchem-base-config", str(broken)) == 2
+        assert generate(tmp_path / "o", "--ladder", str(ladder)) == 2
     assert "processes.extemis" in caplog.text
-
-
-def test_the_wm_sequence_is_the_prototypes_without_the_totals_connector() -> None:
-    defaults = gd.GenDefaults.from_yaml(GEN_DEFAULTS)
-    assert defaults.wm_driver is not None
-    assert [c.label for c in defaults.wm_driver.components] == ["ATM", "CHM", "CECE"]
-    assert defaults.wm_driver.run_sequence == [
-        line for line in defaults.run_sequence if line != "CECE -> ATM"
-    ]
-    doc = yaml.safe_load(GEN_DEFAULTS.read_text())
-    doc["wm_driver"]["run_sequence"].remove("CECE")
-    with pytest.raises(pydantic.ValidationError, match=r"wm_driver\.run_sequence"):
-        gd.GenDefaults.model_validate(doc)
-    doc = yaml.safe_load(GEN_DEFAULTS.read_text())
-    doc["wm_driver"]["components"].pop()
-    with pytest.raises(pydantic.ValidationError, match="names a component"):
-        gd.GenDefaults.model_validate(doc)
-    assert gd.GenDefaults.from_yaml(get_settings().gen_defaults_file).wm_driver is None
-
-
-def test_the_wm_driver_lists_each_component_once_and_atm_before_cece() -> None:
-    wm = yaml.safe_load(GEN_DEFAULTS.read_text())["wm_driver"]
-    gd.WmDriver.model_validate(wm)
-    by_label = {c["label"]: c for c in wm["components"]}
-    # CECE reads its grid off ATM's realized field, and the driver initializes in list order
-    reordered = wm | {"components": [by_label[n] for n in ("CECE", "ATM", "CHM")]}
-    with pytest.raises(pydantic.ValidationError, match="list ATM before CECE"):
-        gd.WmDriver.model_validate(reordered)
-    without_host = wm | {
-        "components": [by_label["CECE"]],
-        "run_sequence": ["CECE"],
-    }
-    with pytest.raises(pydantic.ValidationError, match="list ATM before CECE"):
-        gd.WmDriver.model_validate(without_host)
-    doubled = wm | {"components": [*wm["components"], by_label["CHM"]]}
-    with pytest.raises(pydantic.ValidationError, match="more than once"):
-        gd.WmDriver.model_validate(doubled)
-    # a list without CECE needs no ATM
-    gd.WmDriver.model_validate(
-        {"components": [by_label["CHM"]], "run_sequence": ["CHM"]}
-    )
-
-
-def test_unreadable_inputs_are_usage_errors(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    common = ["--defaults", str(GEN_DEFAULTS), "--layout", "run-dir"]
-    common += ["--out", str(tmp_path / "o")]
+    broken.write_text("- not a mapping\n")
     with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
-        missing = tmp_path / "no_defaults.yaml"
-        assert gc.main(["--from-defaults", str(missing), *common]) == 2
-        assert "manifest defaults" in caplog.text
-        assert gc.main(["--manifest", str(tmp_path / "no_manifest.yaml"), *common]) == 2
-        assert "no_manifest.yaml" in caplog.text
+        assert generate(tmp_path / "o", "--ladder", str(ladder)) == 2
+    assert not (tmp_path / "o").exists()
+
+
+def test_a_base_config_takes_its_switches_from_the_pathways(tmp_path: Path) -> None:
+    extemis = cy.extemis_off()
+    assert cy.base_processes(BASE_CONFIG)[0] == "extemis"
+    untouched = cy.patched_science_config(BASE_CONFIG, extemis)
+    base = yaml.safe_load(BASE_CONFIG.read_text())["processes"]
+    assert untouched["processes"]["dust"] == base["dust"]  # type: ignore[index]
+    assert untouched["processes"]["extemis"] == {"activate": False}  # type: ignore[index]
+    patched = cy.patched_science_config(
+        BASE_CONFIG, extemis, {"dust": False, "seasalt": True, "extemis": False}
+    )["processes"]
+    assert isinstance(patched, dict)
+    # only the switch moves, and the key keeps its place
+    assert patched["dust"] == base["dust"] | {"activate": False}
+    assert list(patched["dust"]) == list(base["dust"])
+    assert patched["seasalt"] == base["seasalt"]
+    assert patched["drydep"] == base["drydep"]
+    # a process the base file writes as a scalar is left as it is
+    scalar = tmp_path / "scalar.yml"
+    scalar.write_text("processes:\n  extemis: {activate: true}\n  dust: null\n")
+    assert cy.patched_science_config(scalar, extemis, {"dust": True})["processes"] == {
+        "extemis": {"activate": False},
+        "dust": None,
+    }
 
 
 def test_a_set_cece_rejects_is_a_failure(
@@ -494,7 +474,7 @@ def test_a_set_cece_rejects_is_a_failure(
 ) -> None:
     monkeypatch.setattr(gc, "validate_cece_file", lambda path: [f"{path.name}:1: no"])
     with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
-        assert run_dir(tmp_path / "o") == 1
+        assert generate(tmp_path / "o") == 1
     assert "CECE rejects the emitted configuration" in caplog.text
 
 

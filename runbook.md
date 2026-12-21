@@ -147,7 +147,7 @@ Two fixes the smoke tests forced: `ESMF_Initialize` takes `logkindflag=` in ESMF
 
 ## 8. Mock data (task 2)
 
-One offline step produces everything a prototype run needs except meteorology (task 3's MET component computes it analytically at run time) and configuration files (task 5's generator; tasks 3 and 4 use hand-written files under `configs/prescribed/`). Its parameter set is the checked-in `tools/defaults/manifest.yaml` (the manifest minus generator, resolution and fix files, with paths relative to `--out`); the command-line options override the clock and the inventory grid, and every environment knob goes through `tools/settings.py` (`PROTOS_*`, table below):
+One offline step produces everything a prototype run needs except meteorology (task 3's MET component computes it analytically at run time) and configuration files (task 5's generator; since issue #21 for every rung of the ladder, section 24; tasks 3 and 4 first used hand-written files under `configs/prescribed/`). Its parameter set is the checked-in `tools/defaults/manifest.yaml` (the manifest minus generator, resolution and fix files, with paths relative to `--out`); the command-line options override the clock and the inventory grid, and every environment knob goes through `tools/settings.py` (`PROTOS_*`, table below):
 
 ```bash
 uv run python -m tools.make_mock_data --resolution C48 --out data/C48
@@ -472,35 +472,35 @@ Inside the image (`tools/ci.sh ctest` does all of it in the local daemon; `tools
 docker compose run --rm ci sh -c 'uv sync --frozen && cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure -L ci'
 ```
 
-By hand, from the build tree (the configs are rendered there with absolute paths; `esmApp` takes the config path as its only argument, default `./esm.configure`):
+By hand: generate the rung's set, stage a run directory from it and run there (`esmApp` takes the config path as its only argument, default `./ufs.configure`; section 24 has the commands of every rung). Until issue #21 CMake rendered `esm.<res>.configure` files with absolute paths from `protos/met_catchem/esm.configure.in`:
 
 ```bash
-docker compose run --rm ci sh -c 'cd build/protos/met_catchem/run_C48_np6 && mpirun -np 6 ../esmApp ../esm.C48.configure'
+docker compose run --rm ci sh -c 'uv run python -m tools.gen_configs --rung met_catchem --manifest data/C48/manifest.yaml --out build/gen/met_catchem_C48 && uv run python -m tools.stage_wm_run --rung met_catchem --set build/gen/met_catchem_C48 --out build/protos/met_catchem/run_C48_np6 --manifest data/C48/manifest.yaml --pets 6 && cd build/protos/met_catchem/run_C48_np6 && mpirun -np 6 ../esmApp'
 ```
 
 ```bash
-docker compose run --rm ci sh -c 'cd build/protos/met_catchem/run_C96_np12 && mpirun -np 12 ../esmApp ../esm.C96.configure'
+docker compose run --rm ci sh -c 'uv run python -m tools.gen_configs --rung met_catchem --manifest data/C96/manifest.yaml --out build/gen/met_catchem_C96 && uv run python -m tools.stage_wm_run --rung met_catchem --set build/gen/met_catchem_C96 --out build/protos/met_catchem/run_C96_np12 --manifest data/C96/manifest.yaml --pets 12 && cd build/protos/met_catchem/run_C96_np12 && mpirun -np 12 ../esmApp'
 ```
 
 `esmApp --dump-manifest data/C48/manifest.yaml` prints every manifest value the components read. On success PET 0 prints `met_catchem: completed 120 steps to 2021-03-23T06:00:00` (the CTest pass criterion); on failure the message and `ESMF_END_ABORT`, with the detail in `PET*.ESMF_LogFile` in the run directory. The driver logs the tile count, the per-tile decomposition and the one-DE-per-PET check; MET logs the advertised and realized counts, every export's `ShareStatusField`/`ShareStatusGeomObject` (DataInitialize) and a line every ten steps (surface temperature, pressure and the sea-salt maximum of the local DE).
 
-| Config key | Meaning |
+| Config key (the staged `ufs.configure`) | Meaning |
 | --- | --- |
-| `EARTH_component_list: MET CATCHEM` | the children, added in this order (CATChem's Advertise runs first) |
-| `<PFX>_petlist_bounds: lo hi` | PET range, `-1 -1` = all PETs; `<PFX>_attributes::` is ingested as NUOPC attributes (`Verbosity = high`) |
+| `EARTH_component_list: ATM CHM` | the children, added in this order, under the weather model's labels (section 17); `ATM_model: proto_met` and `CHM_model: catchem` pick the components |
+| `<PFX>_petlist_bounds: lo hi` | PET range, filled by staging from `--pets` (`0 5`); `<PFX>_attributes::` is ingested as NUOPC attributes (`Verbosity = 0`, as in the weather model's file) |
 | `manifest:` | the task-2 `data/<res>/manifest.yaml`; `data_root:` is the directory its relative paths are relative to (where `make_mock_data` ran) |
-| `field_dictionary:` | `configs/prescribed/met_catchem/fd_protos.yaml`, loaded with `NUOPC_FieldDictionarySetup` before the driver exists |
-| `catchem_config_file:` | the science config (`configs/prescribed/met_catchem/CATChem_new_config.yml`; `_nodiag.yml` for the `local` variant); `catchem_field_mapping_file:` the submodule's `CATChem_field_mapping.yml` |
+| `field_dictionary:` | `fd.yaml` in the run directory: the base dictionary `configs/prescribed/met_catchem/fd_protos.yaml`, with the set's `fd_extemis.yaml` appended when it has one; loaded with `NUOPC_FieldDictionarySetup` before the driver exists |
+| `catchem_config_file:` | optional, default `CATChem_new_config.yml` in the run directory: the science config the rung generates (diagnostics on; `--no-catchem-diagnostics` for the `local` variant). `catchem_field_mapping_file:` likewise defaults to the set's `CATChem_field_mapping.yml` |
 | `grid_source: mosaic` | `ESMF_GridCreateMosaic` from the fix files (`tileFilePath` = the fix directory); `analytic` = `ESMF_GridCreateCubedSphere` (debug mode, see below) |
 | `regdecomp_per_tile: nx ny` | optional; product must equal PET count / 6; default `1 petCount/6` (192 PETs: `4 8`, the `catchem_control` layout) |
-| `runSeq::` | `@720 / MET / MET -> CATCHEM / CATCHEM / CATCHEM -> MET / @`, the step from `tools/defaults/manifest.yaml` at configure time |
+| `runSeq::` | `@720 / ATM phase1 / ATM -> CHM / CHM / CHM -> ATM / ATM phase2 / @`: the weather model's `ufs.configure.atmaero.IN` sequence, the step filled by staging from the manifest |
 
 PET counts must be multiples of 6 (one DE per PET on six tiles); otherwise `met_catchem: PET count N must be a multiple of 6 (one DE per PET on six tiles)` and an abort. The CATChem cap's own check only logs, which is why the driver enforces it.
 
 ### What runs
 
 - **MET** advertises the 43 imports of the mapping (every entry that is not optional or has `advertise: true`) as exports with `"will provide"`, `SharePolicyField="share"`, `SharePolicyGeomObject="share"`, and CATChem's five exports as its own imports (NUOPC never prunes a model's unconnected exports and the cap needs them realized); every field is reference-shared (`43 of 43 exports are reference-shared`). Shapes: 2-D at centre; 3-D with nz, nz+1 (`vertical_axis: interface`) or `met.n_soil_layers` (`soil_layer`) ungridded levels, k = 1 at the surface; the rank-4 tracer field `(nz, ntracers)` with the Array-Info keys `tracerNames`/`tracerUnits` from `met.tracers`. Fields are recomputed in DataInitialize and every Advance from the manifest's `met` parameters, the grid centre coordinates and `ESMF_FieldRegridGetArea` (cell areas in square radians, scaled by the manifest's Earth radius squared; the global sum over 4πR² is logged as a check of the grid's corners): a quadratic-sigma column (`pressure_top_pa`), a lapse-rate temperature profile, hypsometric geopotential **in m² s⁻²** (the cap divides by g0), a cos² jet, a cloud profile, `sphum` decaying as σ²; surface temperature with a diurnal cycle in local solar time, orography from the land fraction, shortwave and heat fluxes from the solar zenith angle; land/ocean/ice/snow/vegetation/soil fields from the manifest's super-Gaussian continents (the task-2 formula in Fortran); roughness **in cm** (the cap multiplies by 0.01). The tracer export persists CATChem's previous-step chemistry (copied back from the import side) and recomputes `sphum`. Exports are stamped at step start (`label_TimestampExport` override) and MET's `label_CheckImport` is a no-op (CATChem stamps its exports at step end and never marks them `Updated` at initialization).
-- **CATChem** runs `configs/prescribed/met_catchem/CATChem_new_config.yml`: the submodule's `CATChem_species.yml` by a path relative to the config (the cap resolves relative paths against the config's directory), sea salt (`geos12`) as the only process, `extemis: activate: false` (the Fortran reader defaults it to true when absent), aqmio diagnostics hourly into `<run dir>/catchem_diag/` (`diag_list`: the five sea-salt bins; aqmio writes one file per tile, `catchem_YYYYMMDD_HHMMSS.tileN.nc`, so a 24 h run leaves 144 files). The cap maps `sphum` as host-owned (QV) and the sea-salt bins as chemical tracers.
+- **CATChem** runs the `CATChem_new_config.yml` rung `met_catchem` generates (until issue #21 a hand-written file under `configs/prescribed/met_catchem/`): the submodule's `CATChem_species.yml`, copied into the run directory by staging (the cap resolves relative paths against the config's directory), sea salt (`geos12`) as the only process, `extemis: activate: false` (the Fortran reader defaults it to true when absent), aqmio diagnostics hourly into `<run dir>/catchem_diag/` (`diag_list`: the five sea-salt bins; aqmio writes one file per tile, `catchem_YYYYMMDD_HHMMSS.tileN.nc`, so a 24 h run leaves 144 files). The cap maps `sphum` as host-owned (QV) and the sea-salt bins as chemical tracers.
 - **Manifest additions** (`MetParams`, `tools/defaults/manifest.yaml`, digest pin updated): `n_soil_layers`, `pressure_top_pa`, `orography_max_m`, `specific_humidity_surface`, `cloud_fraction_max`, `friction_velocity_{land,ocean}_m_s`, `roughness_length_{land,ocean}_cm`, `shortwave_peak_w_m2`, `sensible_heat_peak_w_m2`, `latent_heat_peak_w_m2`, `aerodynamic_conductance_s_m`, `canopy_resistance_s_m`, `leaf_area_index`, `vegetation_fraction`, `sea_ice_latitude_deg`, `snow_latitude_deg`, `soil_type_class`, `tracers` (`name`, `units`; `sphum` exactly once, names unique). A manifest written before task 3 lacks them and fails the Fortran reader by key name; regenerate with `make_mock_data` (the CTest fixture does).
 
 ### Tests
@@ -508,10 +508,10 @@ PET counts must be multiples of 6 (one DE per PET on six tiles); otherwise `met_
 | Test | Label | What |
 | --- | --- | --- |
 | `met_catchem_manifest_dump` | `ci` | `esmApp --dump-manifest` on `data/C48/manifest.yaml`, expects `clock.n_levels=127` |
-| `proto_met_catchem_bad_petcount` | `ci` | 4 PETs, expects the PET-rule message |
+| `proto_met_catchem_bad_petcount` | `ci` | 4 ranks on a directory staged for 6 PETs, expects the PET-rule message |
 | `proto_met_catchem`, `proto_met_catchem_np12` | `ci` | C48, 6 and 12 PETs, 24 h in 120 steps, mosaic grid, diagnostics on; run directories `build/protos/met_catchem/run_C48_np{6,12}/` |
 | `proto_met_catchem_c96` | `c96` | C96, 12 PETs, `FIXTURES_REQUIRED mockdata_c96`; by hand only |
-| `proto_met_catchem_local` | `local` | C48, 6 PETs, `esm.C48.local.configure`: `grid_source: analytic` and `CATChem_new_config_nodiag.yml`, nothing read from or written to disk; never run by CI |
+| `proto_met_catchem_local` | `local` | C48, 6 PETs, staged with `--grid-source analytic` from the set generated with `--no-catchem-diagnostics`, nothing read from or written to disk; never run by CI |
 
 ### Measured (2026-10-27)
 
@@ -529,7 +529,7 @@ Link check (task 3): `nm -C build/protos/met_catchem/esmApp` shows 990 `catchem_
 
 ## 10. CECE on the tile grid with MET as the consumer (task 4)
 
-`protos/cece_met/` is the second prototype: CECE's NUOPC cap (`cece_nuopc_cap` from the image) and MET under the task-3 driver on the task-2 mosaic grid. CECE regrids one species, `NO`, from the task-2 `anthro.nc` inventory (1°) onto each PET's tile block with its own AXIS first-order conservative method and exports it; MET hosts the export as a reference-shared import and writes the global totals every step; a Python checker compares them with the inventory's recorded totals. The executable is `protos/met_catchem/esmApp` (the config's `EARTH_component_list` picks the children, `prototype:` names the run); `protos/cece_met/` holds the config templates and the tests.
+`protos/cece_met/` is the second prototype: CECE's NUOPC cap (`cece_nuopc_cap` from the image) and MET under the task-3 driver on the task-2 mosaic grid. CECE regrids one species, `NO`, from the task-2 `anthro.nc` inventory (1°) onto each PET's tile block with its own AXIS first-order conservative method and exports it; MET hosts the export as a reference-shared import and writes the global totals every step; a Python checker compares them with the inventory's recorded totals. The executable is `protos/met_catchem/esmApp` (the config's `EARTH_component_list` picks the children, `prototype:` names the run); `protos/cece_met/` holds the tests; the configuration is the ladder's rung `cece_met` (section 24; until issue #21 two CMake templates).
 
 ### CECE branch
 
@@ -546,32 +546,32 @@ Link check (task 3): `nm -C build/protos/met_catchem/esmApp` shows 990 `catchem_
 Inside the image (`tools/ci.sh test ci` on the cloud builder is the way on Apple silicon; see section 4):
 
 ```bash
-docker compose run --rm ci sh -c 'cd build/protos/cece_met/run_C48_np6 && mpirun -np 6 ../../met_catchem/esmApp ../esm.C48.configure'
+docker compose run --rm ci sh -c 'uv run python -m tools.gen_configs --rung cece_met --manifest data/C48/manifest.yaml --out build/gen/cece_met_C48 && uv run python -m tools.stage_wm_run --rung cece_met --set build/gen/cece_met_C48 --out build/protos/cece_met/run_C48_np6 --manifest data/C48/manifest.yaml --pets 6 && cd build/protos/cece_met/run_C48_np6 && mpirun -np 6 ../../met_catchem/esmApp'
 ```
 
 ```bash
-docker compose run --rm ci sh -c 'cd build/protos/cece_met/run_C96_np6 && mpirun -np 6 ../../met_catchem/esmApp ../esm.C96.configure'
+docker compose run --rm ci sh -c 'uv run python -m tools.gen_configs --rung cece_met --manifest data/C96/manifest.yaml --out build/gen/cece_met_C96 && uv run python -m tools.stage_wm_run --rung cece_met --set build/gen/cece_met_C96 --out build/protos/cece_met/run_C96_np6 --manifest data/C96/manifest.yaml --pets 6 && cd build/protos/cece_met/run_C96_np6 && mpirun -np 6 ../../met_catchem/esmApp'
 ```
 
 On success PET 0 prints `cece_met: completed 120 steps to 2021-03-23T06:00:00`. The run directory holds `met_import_totals.yaml` (PET 0, rewritten every step) and the PET logs with the evidence: `[Cap] Parent grid: tileCount=6, local DE on tile t, block i=1..48 j=1..48 (48x48), corners 49x49`, `[DRIVER] host-block destination: 48x48 cells with 2401 explicit corners; band j0=0 j1=48`, `[Cap] Realized export field "NO" (48x48x1) bound to simulation`, `MET: hosted import extemis_anthro_NO ShareStatusField=shared ShareStatusGeomObject=shared rank=3 levels=1 units=kg m-2 s-1`, and one `MET: totals <stamp> anthro/NO = …` line per step.
 
-| Config key (driver, `esm.configure`) | Meaning |
+| Config key (driver, the staged `ufs.configure`) | Meaning |
 | --- | --- |
 | `prototype: cece_met` | the run's name: the summary line, the driver component and the CTest pass expression |
-| `EARTH_component_list: CECE MET` | the children in order (CATCHEM, MET and CECE are known); the grid is attached to MET and CECE |
-| `cece_config_file:` | the rendered CECE YAML (`build/protos/cece_met/cece_anthro_no.<res>.yaml`), passed with `CECE_SetConfigPath` |
-| `met_hosted_imports::` | rows `<standard name> <category> <variable> <source file>`: MET advertises each as a `"cannot provide"`/`"share"`/`"share"` import, checks `ShareStatusField=shared` and records its totals under `categories.<category>.variables.<variable>` |
-| `runSeq::` | `@720 / CECE / CECE -> MET / MET / @` |
+| `EARTH_component_list: ATM CECE` | the children in initialize order (`CHM`, `ATM` and `CECE` are known): `ATM` first, because CECE reads its grid off ATM's realized tracer field (section 17) |
+| `cece_config_file:` | optional, default `cece.yaml` in the run directory (the rung's generated file), passed with `CECE_SetConfigPath` |
+| `met_hosted_imports::` | rows `<standard name> <category> <variable> <source file>`: MET advertises each as a `"cannot provide"`/`"share"`/`"share"` import, checks `ShareStatusField=shared` and records its totals under `categories.<category>.variables.<variable>`. Written by staging from the rung's `hosted_imports`; `catchem_field_mapping_file:` there names the submodule's mapping, which MET builds its export list from in every run |
+| `runSeq::` | `@720 / ATM phase1 / CECE / ATM phase2 / @` in the file; the driver adds `CECE -> ATM` before `ATM phase2` for the hosted import (section 24) |
 
-| CECE YAML key (`configs/prescribed/cece_met/cece_anthro_no.yaml.in`) | Value and why |
+| CECE YAML key (`cece.yaml` of rung `cece_met`) | Value and why |
 | --- | --- |
-| `driver.start_time`, `end_time`, `timestep_seconds` | the manifest clock, rendered by CMake from `tools/defaults/manifest.yaml` (GNU `date` adds the duration) |
+| `driver.start_time`, `end_time`, `timestep_seconds` | the manifest clock |
 | `driver.grid.nz: 1` | the only grid key CECE reads on the parent-grid path; the export is rank 3 with one ungridded level |
-| `cece_data.streams[0]` | `anthro.nc` as a `series` stream (CATChem's hourly cadence is a 25-record axis, CECE's `cadence: hourly` would be a 24-record profile), `tintalgo: linear`, `taxmode: limit` (a step outside the axis fails), `mapalgo: consd`, variable `NO` → `NO_anthro` |
-| `species."NO"`, `nuopc.export_fields."NO"` | the export, `standard_name: extemis_anthro_NO` (in `fd_protos.yaml`); keep `"NO"` quoted |
+| `cece_data.streams[0]` | `anthro.nc` as a `series` stream (CATChem's hourly cadence is a 25-record axis, CECE's `cadence: hourly` would be a 24-record profile), `tintalgo: linear`, `taxmode: limit` (a step outside the axis fails), `mapalgo: consd`, variable `NO` → `anthro_NO`, `levels: 1`; the path is `inventories/anthro.nc`, relative to the run directory, where staging links `inventories` |
+| `species.anthro_NO`, `nuopc.export_fields.anthro_NO` | the export, `standard_name: extemis_anthro_NO` (in `fd_protos.yaml`); the generator's `<category>_<variable>` key (the hand-written file's key was `"NO"`) |
 | `output.enabled: false`, no `local_time` | both are band-gathered and refused on a host block |
 
-`uv run --no-sync python extern/CECE/scripts/validate_cece_config.py build/protos/cece_met/cece_anthro_no.C48.yaml` validates the rendered YAML against CECE's schema (the `cece_config_valid` test).
+`uv run --no-sync python extern/CECE/scripts/validate_cece_config.py build/gen/cece_met_C48/cece.yaml` validates the generated YAML against CECE's schema (the `cece_config_valid` test).
 
 ### Totals and the conservation check
 
@@ -587,7 +587,7 @@ The checker matches the two files by time stamp (24 common hourly stamps in a 24
 
 | Test | Label | What |
 | --- | --- | --- |
-| `cece_config_valid` | `ci` | CECE's validator on the rendered C48 YAML |
+| `cece_config_valid` | `ci` | CECE's validator on rung `cece_met`'s generated C48 `cece.yaml` |
 | `proto_cece_met` | `ci` | C48, 6 PETs, 24 h in 120 steps; `FIXTURES_SETUP cece_met_run`; run directory `build/protos/cece_met/run_C48_np6/` |
 | `conservation_cece` | `ci` | the checker on that run against `data/C48/inventories/totals.yaml`, `--rtol` = the measured error rounded up (below) |
 | `conservation_cece_tight_tolerance_fails` | `ci` | the same with `--rtol 1e-15`, expects `exceeds rtol` (the rule's failure case) |
@@ -631,36 +631,37 @@ CATChem now consumes CECE's emission exports through NUOPC instead of its file r
 
 ### Names
 
-Emission standard names are `extemis_<category>_<variable>` (the `<species>_emission_flux` style collides for anthro and fire `NO`); task 4's `NO_emission_flux` is now `extemis_anthro_NO` in `fd_protos.yaml`, `cece_anthro_no.yaml.in` and `protos/cece_met/esm.configure.in`. `fd_protos.yaml` carries all 20 names with the manifest's units as canonical units. MET exports the mapping's met fields only (entries whose `catchem_var` starts with `extemis/` are skipped), so `proto_met_catchem` still shares 43 of 43 exports.
+Emission standard names are `extemis_<category>_<variable>` (the `<species>_emission_flux` style collides for anthro and fire `NO`); task 4's `NO_emission_flux` is now `extemis_anthro_NO` in `fd_protos.yaml` and in the `cece_met` configuration (then `cece_anthro_no.yaml.in` and `protos/cece_met/esm.configure.in`, now the generated rung). `fd_protos.yaml` carries all 20 names with the manifest's units as canonical units. MET exports the mapping's met fields only (entries whose `catchem_var` starts with `extemis/` are skipped), so `proto_met_catchem` still shares 43 of 43 exports.
 
 ### The generator
 
 ```bash
-uv run python -m tools.gen_configs --manifest data/C48/manifest.yaml --out build/gen/C48 --pets 6
+uv run python -m tools.gen_configs --rung cece_met_catchem --manifest data/C48/manifest.yaml --out build/gen/C48
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--manifest` | the task-2 manifest; relative paths in it resolve against `--data-root` (default: the current directory, where `make_mock_data` ran) |
-| `--out` | output directory (git-ignored under `build/`); every emitted path is absolute |
-| `--pets N` | PET count, a multiple of 6 (one DE per PET on six tiles); `--regdecomp NX NY` writes `regdecomp_per_tile:` (product = N / 6) |
-| `--defaults` | the generator's parameter set (default `tools/defaults/gen_configs.yaml`, or `PROTOS_GEN_DEFAULTS`) |
-| `--catchem-source-files` | write the manifest's inventory paths as `source_file` (the file-path comparison run, task 9); by default the science config has none |
+| `--rung` | required: the rung of `tools/defaults/ladder.yaml` to generate (section 24); `--ladder` or `PROTOS_LADDER` names another ladder file |
+| `--manifest` | the task-2 manifest; with it every emitted path is relative to the run directory, which is laid out like the manifest's directory (`inventories/...`, `ExtData/...`). `--from-defaults` with `--resolution` generates from a defaults file instead (the checked-in set) |
+| `--out` | output directory (git-ignored under `build/`) |
+| `--defaults` | category defaults in place of the rung's `category_defaults` (`tools/defaults/gen_configs.yaml` or `gen_configs_realistic.yaml`) |
+| `--no-catchem-diagnostics` | CATChem's NetCDF diagnostics off on a rung that has them on (`met_catchem`) |
+| `--catchem-source-files` | write the manifest's inventory paths as `source_file` (the file-path comparison run, task 9); by default the science config has none; `--cece-omit <category>/<variable>` is section 14's |
 | `--log-level` | `PROTOS_LOG_LEVEL` otherwise |
 
-Exit status: 0; 1 when a file cannot be written or CECE's validator rejects the emitted YAML; 2 for a usage error (PET rule, an invalid manifest, a category or variable without defaults, an emission-map target that is neither a species of `CATChem_species.yml` nor a `MET_*` input).
+Exit status: 0; 1 when a file cannot be written or CECE's validator rejects the emitted YAML; 2 for a usage error (an unknown rung or a rule of the ladder, section 24; an invalid manifest, a category or variable without defaults, an emission-map target that is neither a species of `CATChem_species.yml` nor a `MET_*` input). The PET count and the decomposition are staging options (`tools/stage_wm_run.py --pets`, `--regdecomp`); `--layout absolute`, `--pets` and `--regdecomp` on the generator are usage errors that say so.
 
 | Output under `--out` | Content |
 | --- | --- |
 | `cece.yaml` | `driver` (manifest clock, `grid.nz: 127`), one `series`/`monthly` stream per category (`tintalgo: linear`, `taxmode: limit`, `extend` for the static file, `mapalgo` from the manifest, `levels: 127` on the 3-D variables), one species and one export per variable (`<category>_<variable>` → `extemis_<category>_<variable>`), `output.enabled: false` |
-| `fd.yaml` | `fd_protos.yaml` with its `extemis_*` entries replaced by the manifest's |
-| `CATChem_new_config.yml` | the science config: clock, levels, diagnostics and processes from the defaults, `extemis` with every category on the import path (`time_interpolation: none`, `reverse_vertical: false`, `apply_method` and `vertical_dist` from the defaults), `point` off, absolute species and emission-map paths |
+| `fd_extemis.yaml` | the manifest's `extemis_*` dictionary entries, a fragment; staging writes `fd.yaml` from `fd_protos.yaml` and it |
+| `CATChem_new_config.yml` | the science config: clock, levels, diagnostics and processes from the defaults, `extemis` with every category on the import path (`time_interpolation: none`, `reverse_vertical: false`, `apply_method` and `vertical_dist` from the defaults), `point` off, the species file and the emission map by name (both in the run directory) |
 | `CATChem_emission.yml` | the emission map: anthro as CATChem's `tests/CATChem_emission.yml` (`NO → no3`), fire `NO`/`SO2` likewise and `CO`/`FRP` unmapped, gmi and dms as themselves (`replace`), dust and fengsha to the `MET_*` targets |
 | `CATChem_field_mapping.yml` | the submodule's mapping without its `extemis/` entries plus the manifest's |
-| `esm.configure` | `prototype: cece_met_catchem`, `EARTH_component_list: CECE MET CATCHEM`, PET lists, the six paths, `grid_source: mosaic`, `runSeq:: @720 / CECE / MET / CECE -> CATCHEM / MET -> CATCHEM / CATCHEM / CATCHEM -> MET / @` |
-| `gen_configs_manifest.yaml` | the record: manifest path and sha256, defaults file, data root, PETs, decomposition, outputs, command, time |
+| `ufs.configure.<name>.IN` | the driver template of the rung's component list, with the weather model's atparse placeholders; staging fills it and appends the prototype's keys (section 24). Until issue #21 the generator wrote a complete `esm.configure` with absolute paths |
+| (provenance) | every file starts with a four-line comment naming the generator, the defaults file and the manifest; the `gen_configs_manifest.yaml` record of the absolute layout is gone |
 
-The parameter set `tools/defaults/gen_configs.yaml` (`tools/gen_defaults.py`, digest-pinned by `tools/tests/test_gen_defaults.py`) holds everything the manifest does not: per category `apply_method`, `vertical_dist` (`Ppbl` for fire), `plume_rise`, `diagnostics` and the emission map; the processes (`seasalt`, geos12), the diagnostics block, the run-sequence lines, the prototype name. Settings (`PROTOS_` prefix): `gen_defaults_file`, `catchem_field_mapping`, `catchem_species_file`, `base_field_dictionary`, `cece_validator`, `n_tiles`, `standard_name_prefix`, the seven output names.
+The parameter set `tools/defaults/gen_configs.yaml` (`tools/gen_defaults.py`, digest-pinned by `tools/tests/test_gen_defaults.py`) holds everything the manifest does not: per category `apply_method`, `vertical_dist` (`Ppbl` for fire), `plume_rise`, `diagnostics` and the emission map; the sea-salt scheme (geos12), the diagnostics block, CATChem's unit spellings and CECE's AMIO sizes; the processes, the run sequence, the hosted imports and the run's name are the ladder's. Settings (`PROTOS_` prefix): `ladder_file`, `catchem_field_mapping`, `catchem_species_file`, `base_field_dictionary`, `cece_validator`, `n_tiles`, `standard_name_prefix`, the output names.
 
 ### Tests
 
@@ -701,14 +702,14 @@ The first three-component run: CECE regrids every manifest category onto the hos
 
 ```bash
 uv run python -m tools.make_mock_data --resolution C48 --out data/C48
-uv run python -m tools.gen_configs --manifest data/C48/manifest.yaml --out build/gen/C48 --pets 6
+uv run python -m tools.gen_configs --rung cece_met_catchem --manifest data/C48/manifest.yaml --out build/gen/C48
 ```
 
 ```bash
 tools/ci.sh test ci -R cece_met_catchem
 ```
 
-By hand inside the image (from an empty run directory): `mpirun -np 6 build/protos/met_catchem/esmApp build/gen/C48/esm.configure`. Then:
+By hand inside the image: `uv run python -m tools.stage_wm_run --rung cece_met_catchem --set build/gen/C48 --out build/protos/cece_met_catchem/run_C48_np6 --manifest data/C48/manifest.yaml --pets 6`, then `mpirun -np 6 ../../met_catchem/esmApp` in that directory. Then:
 
 ```bash
 uv run python -m tools.check_conservation --expected data/C48/inventories/totals.yaml --run-dir build/protos/cece_met_catchem/run_C48_np6 --category anthro --variable SO2 --level 1 --zero-above --rtol 2e-6
@@ -723,8 +724,8 @@ uv run python -m tools.check_conservation --expected data/C48/inventories/totals
 | `CATChem_field_mapping.yml` indents its lists (`  - standard_name: ...`) | CATChem's mapping reader (`parse_field_section`) is line based and skips `- ` items at the header's column without an error: CATChem and MET advertised 0 fields |
 | `cece.yaml` declares `levels: 1` on every 2-D stream variable | CECE gives a variable without `levels` the grid's `nz` (`cece_io.cpp`) and then refuses the 2-D record (`AMIO field shape is incompatible with configured levels=127`) |
 | `CATChem_emission.yml` writes CATChem's unit spellings (`kg/m2/s`, `mol/mol`, `molec/cm3`, `nmol/l`) through `catchem_units:` of `tools/defaults/gen_configs.yaml` | `catchem_emis_apply` converts only those and applies any other string as zero with a warning per cell (12 million lines per PET log, the builder's disk filled) |
-| `esm.configure` has `CECE -> MET` in `runSeq::` and one `met_hosted_imports::` row (`extemis_anthro_SO2`, from `hosted_imports:` of the defaults) | the driver adds only the connectors `runSeq::` names; MET reference-shares the same CECE allocation CATChem binds and writes `met_import_totals.yaml` |
-| `Verbosity = low` | NUOPC's `high` dumps every import on entry and exit of every Run: 56 MB per PET log for the day |
+| one `met_hosted_imports::` row (`extemis_anthro_SO2`, the rung's `hosted_imports`, written by staging) and the connector `CECE -> ATM`, which the driver adds before `ATM phase2` (section 24; until issue #21 a line of the generated `esm.configure`) | the driver adds only the connectors `runSeq::` names; MET reference-shares the same CECE allocation CATChem binds and writes `met_import_totals.yaml` |
+| `Verbosity = low` (`0` since issue #21, as in the weather model's file) | NUOPC's `high` dumps every import on entry and exit of every Run: 56 MB per PET log for the day |
 | CATChem diagnostics off (`diagnostics.output.enabled: false`) | aqmio's NetCDF output is not needed by any check; switch it on in a copy for a by-hand run |
 | `met.tracers` of the manifest: `so2`, `no3`, `oh`, `h2o2` (kg/kg), `so4`, `oc1`, `oc2`, `bc1`, `bc2` (ug/kg) after `sphum` and `seas1..5` | the applied species accumulate in the host tracer field across steps; `dms_in` stays CATChem-internal (neither gas nor aerosol in the species file, the cap would refuse it) |
 
@@ -738,12 +739,12 @@ Other changes: CATChem logs `CATChem: emission import <name> ShareStatusField=<v
 
 | Test | Label | What |
 | --- | --- | --- |
-| `proto_cece_met_catchem` | `ci` | 6 PETs on `build/gen/C48/esm.configure`, pass on `cece_met_catchem: completed 120 steps` (fixtures `mockdata`, `genconfigs`) |
+| `stage_cece_met_catchem`, `proto_cece_met_catchem`, `verify_cece_met_catchem` | `ci` | 6 PETs in the directory staged from `build/gen/C48`, pass on `cece_met_catchem: completed 120 steps` (fixtures `mockdata`, `genconfigs`); the directory still holds the set unmodified after the run |
 | `log_cece_met_catchem` | `ci` | `tests/log_check.cmake` on the PET logs: `RealizeAccepted removed 0`, the six `category <c>: <n> field(s) read from NUOPC imports` lines (7, 4, 3, 1, 4, 1), `20 emission import(s) bound`, `MET: 43 of 43 exports are reference-shared`, 20 distinct `Realized export field ... (48x48x127)`, 20 distinct CATChem `ShareStatusField=shared`, MET's hosted import shared; no `not shared`, no `Removed unconnected export field`, no `open corner ring` |
 | `growth_cece_met_catchem` | `ci` | MET's hourly `so2` sum at the last hour exceeds the first |
 | `conservation_cece_met_catchem` | `ci` | `anthro/SO2` level 1 against `totals.yaml` at the 24 hourly stamps, levels 2..127 zero, `--rtol 2e-6` |
 | `conservation_cece_met_catchem_tight_tolerance_fails` | `ci` | the same at `--rtol 1e-15`, passes on `exceeds rtol` |
-| `gen_configs_c48_np12`, `proto_cece_met_catchem_np12` | `ci` | a 12-PET set (1 x 2 DEs per tile); the run completes 120 steps (until 2026-11-30 the test was `proto_cece_met_catchem_np12_fails` and asserted the driver's refusal `CECE needs one DE per tile`; section 19) |
+| `stage_cece_met_catchem_np12`, `proto_cece_met_catchem_np12` | `ci` | the same set staged with `--pets 12` (1 x 2 DEs per tile; `gen_configs_c48_np12` is retired, section 24); the run completes 120 steps (until 2026-11-30 the test was `proto_cece_met_catchem_np12_fails` and asserted the driver's refusal `CECE needs one DE per tile`; section 19) |
 | `gen_configs_c96`, `proto_cece_met_catchem_c96` | `c96` | the C96 set and run (6 PETs); registered, not run |
 
 `tests/log_check.cmake` (`cmake -DRUN_DIR=<dir> -DSPEC=<file> -P tests/log_check.cmake`) reads a spec of `require`, `forbid`, `count <n>` and `grow` directives (POSIX extended regular expressions, `grep -E`) and fails on the first one that does not hold.
@@ -862,11 +863,11 @@ On the generated set this prints nothing: diagnostics are off and every category
 ### The generator
 
 - The default set writes `source: nuopc_import`, no `source_file`, `point: {activate: false, gridded: false}`.
-- `--catchem-source-files` is the file-path comparison run (task 9): `source: file`, the manifest's inventory paths as `source_file`, and the 20 `extemis/` field-mapping entries with `advertise: false`, so CATChem advertises no emission import, nothing connects, and the readers feed every category. Without the last part, `source: file` would still bind the connected imports and read nothing.
+- `--catchem-source-files` is the file-path comparison run (task 9): `source: file`, the manifest's inventory paths as `source_file`, and the 20 `extemis/` field-mapping entries with `advertise: false`, so CATChem advertises no emission import, nothing connects, and the readers feed every category. It needs a rung whose `extemis` pathway is `nuopc` and writes no CECE stream for the categories the files feed. Without the last part, `source: file` would still bind the connected imports and read nothing.
 - `--cece-omit <category>/<variable>` (repeatable) leaves that import unconnected: CECE neither reads nor exports it, CATChem still advertises it. It is the input of the unconnected-import failure case; a pair that is not in the manifest, or that MET hosts (`anthro/SO2`), is a usage error (exit 2).
 
 ```bash
-uv run python -m tools.gen_configs --manifest data/C48/manifest.yaml --out build/gen/C48_unconnected --pets 6 --cece-omit anthro/NO
+uv run python -m tools.gen_configs --rung cece_met_catchem --manifest data/C48/manifest.yaml --out build/gen/C48_unconnected --cece-omit anthro/NO
 ```
 
 ### Tests (`ci`)
@@ -970,14 +971,14 @@ The task-6 run on the realistic profile: CATChem's 19 production categories at t
 
 ```bash
 uv run python -m tools.make_mock_data --resolution C48 --out data/C48_realistic --profile realistic --grid-factor 10
-uv run python -m tools.gen_configs --manifest data/C48_realistic/manifest.yaml --out build/gen/C48_realistic --pets 6 --defaults tools/defaults/gen_configs_realistic.yaml
+uv run python -m tools.gen_configs --rung cece_met_catchem_realistic --manifest data/C48_realistic/manifest.yaml --out build/gen/C48_realistic
 ```
 
 ```bash
 tools/ci.sh test ci -R realistic
 ```
 
-By hand inside the image, from an empty run directory: `mpirun -np 6 build/protos/met_catchem/esmApp build/gen/C48_realistic/esm.configure 2>&1 | tee cece_stdout.txt`. Then:
+By hand inside the image: `uv run python -m tools.stage_wm_run --rung cece_met_catchem_realistic --set build/gen/C48_realistic --out build/protos/cece_met_catchem/run_C48_realistic_np6 --manifest data/C48_realistic/manifest.yaml --pets 6`, then `mpirun -np 6 ../../met_catchem/esmApp 2>&1 | tee cece_stdout.txt` in that directory. Then:
 
 ```bash
 uv run python -m tools.check_conservation --expected data/C48_realistic/inventories/totals.yaml --run-dir build/protos/cece_met_catchem/run_C48_realistic_np6 --category anthro1 --variable SO2 --level 1 --zero-above --min-matches 1 --rtol 2e-5
@@ -989,7 +990,7 @@ uv run python -m tools.check_conservation --expected data/C48_realistic/inventor
 
 ### The generator defaults (`tools/defaults/gen_configs_realistic.yaml`)
 
-A second parameter set, selected with `--defaults` or `PROTOS_GEN_DEFAULTS`, because the analytic file is digest-pinned and its category set must equal the analytic manifest's. Per production category (from `extern/CATChem/tests/Configs/Default/CATChem_new_config.yml`): `apply_method` (`replace` for `gmi`, `dms`, `dust`, `fengsha`), `vertical_dist` (`P100` for `anthro1` and `ship`, `P500` for `anthro2`, `Ppbl` for `fire`, `aviation_lto|cds|crs` for the nine aviation categories, `none` otherwise), `plume_rise: sofiev` and `scale_factor: 0.7778` for `fire` (new `CategoryDefaults.scale_factor`), and the production emission map (`CATChem_emission.yml`: `biomass -> so2, oc1, oc2, bc1, bc2` with `[1.0, 0.9, 0.9, 0.8, 0.2]`, `SO2 -> so2, so4` with `[0.97, 0.045]`, the `MET_*` targets of the FENGSHA inputs). `volcano` is `inactive: true` (new `CategoryDefaults.inactive`): written to `processes/extemis` as `{activate: false, gridded: false}` next to CATChem's own `point`, no map entry, no import, no CECE stream (CECE has no point path, ufs-community/CECE#167). `hosted_imports` are `anthro1/SO2` and `dust/sep` (not `clayfrac`: it carries fill cells, see below). `time_interpolation` (new `CategoryDefaults.time_interpolation`, default `linear`) is CATChem's key of the same name on its file path: the production config leaves it out, which means `none`, for `anthro1`, `anthro2`, `ship` and `gmi`, and sets `linear` for every other category. `catchem_units` maps the real files' strings (`kg/m2/s`, `kg m-2 s-1`, `kg s-1 m-2`, `mol/mol`, `nmol l-1`, `-`, `count`, `1`) to the four spellings `catchem_emis_apply` converts (`kg/m2/s`, `mol/mol`, `nmol/l`; the `MET_*` inputs bypass the conversion, their `1` is informational). `daily_hold` and `monthly_anchor` are not written: they are absent from the production config and inert on the import path (`catchem_emis_mod.F90:440-500` never enters the file-time bracket under `source: nuopc_import`). A test keeps the shared keys (`prototype`, `verbosity`, `processes`, `diagnostics`, `run_sequence`, `cece_amio`) equal to the analytic file's; `prototype` stays `cece_met_catchem` because it is the esmApp pass line and the log prefix.
+A second parameter set, named by the rungs `cece_met_catchem_realistic` and `catchem_cece_control` as their `category_defaults` (or selected with `--defaults`; the `PROTOS_GEN_DEFAULTS` setting is gone), because the analytic file is digest-pinned and its category set must equal the analytic manifest's. Per production category (from `extern/CATChem/tests/Configs/Default/CATChem_new_config.yml`): `apply_method` (`replace` for `gmi`, `dms`, `dust`, `fengsha`), `vertical_dist` (`P100` for `anthro1` and `ship`, `P500` for `anthro2`, `Ppbl` for `fire`, `aviation_lto|cds|crs` for the nine aviation categories, `none` otherwise), `plume_rise: sofiev` and `scale_factor: 0.7778` for `fire` (new `CategoryDefaults.scale_factor`), and the production emission map (`CATChem_emission.yml`: `biomass -> so2, oc1, oc2, bc1, bc2` with `[1.0, 0.9, 0.9, 0.8, 0.2]`, `SO2 -> so2, so4` with `[0.97, 0.045]`, the `MET_*` targets of the FENGSHA inputs). `volcano` is `inactive: true` (new `CategoryDefaults.inactive`): written to `processes/extemis` as `{activate: false, gridded: false}` next to CATChem's own `point`, no map entry, no import, no CECE stream (CECE has no point path, ufs-community/CECE#167). `hosted_imports` are `anthro1/SO2` and `dust/sep` (not `clayfrac`: it carries fill cells, see below). `time_interpolation` (new `CategoryDefaults.time_interpolation`, default `linear`) is CATChem's key of the same name on its file path: the production config leaves it out, which means `none`, for `anthro1`, `anthro2`, `ship` and `gmi`, and sets `linear` for every other category. `catchem_units` maps the real files' strings (`kg/m2/s`, `kg m-2 s-1`, `kg s-1 m-2`, `mol/mol`, `nmol l-1`, `-`, `count`, `1`) to the four spellings `catchem_emis_apply` converts (`kg/m2/s`, `mol/mol`, `nmol/l`; the `MET_*` inputs bypass the conversion, their `1` is informational). `daily_hold` and `monthly_anchor` are not written: they are absent from the production config and inert on the import path (`catchem_emis_mod.F90:440-500` never enters the file-time bracket under `source: nuopc_import`). A test keeps the shared keys (`prototype`, `verbosity`, `processes`, `diagnostics`, `run_sequence`, `cece_amio`) equal to the analytic file's; `prototype` stays `cece_met_catchem` because it is the esmApp pass line and the log prefix.
 
 ### What the generated set does differently
 
@@ -1002,7 +1003,7 @@ A second parameter set, selected with `--defaults` or `PROTOS_GEN_DEFAULTS`, bec
 | `mapalgo: nn` for `dust` and `fengsha` | the manifest's `cece_mapalgo` of `neareststod`, now exercised on the host-block path for the first time |
 | `CATChem_new_config.yml`: `reverse_vertical: true` for `gmi` | derived from the manifest's `level_order: top_down`; CATChem's import copy flips a 3-D field when set (`catchem_emis_copy_imports`, `catchem_emis_mod.F90:742`), CECE copies levels in file order; the analytic `gmi` (`bottom_up`) stays `false` |
 | `CATChem_new_config.yml`: `scale_factor: 0.7778`, `plume_rise: sofiev` for `fire`; `volcano` and `point` inactive | the production config |
-| `esm.configure`: two `met_hosted_imports::` rows | the conservation checks of the daily and the timeless path |
+| two `met_hosted_imports::` rows (the rung's `hosted_imports`, written by staging) | the conservation checks of the daily and the timeless path |
 | `cece.yaml`: `tintalgo: nearest` for `anthro1`, `anthro2`, `ship` and `gmi`, `linear` for the rest | CATChem's `time_interpolation` per category: without the key CATChem holds the record of the current period (the production log opened the 22 March CEDS file at 06Z and the 23 March file at midnight, never two at once; GMI is a monthly step). With CECE's `time_label: auto` a midnight-stamped daily record is held for the day it opens, so `nearest` switches at 00Z exactly as CATChem does. Blending them, as the first version did, would differ from `catchem_control` by construction |
 
 ### Run directory
@@ -1013,8 +1014,8 @@ A second parameter set, selected with `--defaults` or `PROTOS_GEN_DEFAULTS`, bec
 
 | Test | Label | What |
 | --- | --- | --- |
-| `gen_configs_realistic`, `gen_configs_realistic_cece_valid` | `ci` | the set under `build/gen/C48_realistic` (fixture `genconfigs_realistic`, after `mockdata_realistic`), with `--defaults tools/defaults/gen_configs_realistic.yaml`; CECE's validator on its `cece.yaml` |
-| `proto_cece_met_catchem_realistic` | `ci` | 6 PETs, 120 steps on the realistic set, stdout tee'd to `cece_stdout.txt` |
+| `gen_configs_realistic`, `gen_configs_realistic_cece_valid` | `ci` | the set under `build/gen/C48_realistic` (fixture `genconfigs_realistic`, after `mockdata_realistic`), rung `cece_met_catchem_realistic`; CECE's validator on its `cece.yaml` |
+| `stage_cece_met_catchem_realistic`, `proto_cece_met_catchem_realistic`, `verify_cece_met_catchem_realistic` | `ci` | 6 PETs, 120 steps in the directory staged from the realistic set, stdout tee'd to `cece_stdout.txt` |
 | `log_cece_met_catchem_realistic` | `ci` | the PET logs: `RealizeAccepted removed 0`, the 18 per-category `<n> field(s) read from NUOPC imports` lines (3, 3, 4, 1, 4, nine times 1, 3, 1, 4, 1), `33 emission import(s) bound`, `MET: 43 of 43 exports are reference-shared`, 33 distinct `Realized export field ... (48x48x127)`, 33 distinct `ShareStatusField=shared`, both hosted imports shared, no `not shared`, no emission open, no `Unrecognized emission field units`, no `Unrecognized vertical_dist option`, no `DRIVER FATAL`, one Kokkos thread per PET, memory per PET below the ceiling |
 | `timing_cece_met_catchem_realistic` | `ci` | `cece_stdout.txt` (a line per bracket change): the held CEDS window read as record 2 of 4 at 2021-03-22T06:00 and as record 3 at 2021-03-23T00:00, never interpolated; GMI read as record 4 of 14, never interpolated; the QFED window blended between records 1 and 2 (w = 0.75) at 06:00 and, with MEGAN, between 2 and 3 from 12:12; the HTAP 2010, DMS 2011 and FENGSHA 2022 climatologies between records 3 and 4 of 12, all `decoded axis`; `dust_clayfrac` and `dust_sep` as `single record` although their file has a 12-record time axis; no `degraded arithmetic`, no `outside the coverage`, no `DRIVER FATAL` |
 | `growth_cece_met_catchem_realistic` | `ci` | MET's hourly `so2` sum grows |
@@ -1060,14 +1061,14 @@ Measured for the follow-up (2026-11-09, cloud builder): `uv run pytest tools/tes
 The sync test proves `configs/wm/catchem_cece_control/` is what the generator writes; this run proves the files run. `tools/stage_wm_run.py` stages a run directory the way a weather-model regression test would, and the prototype runs in it:
 
 ```bash
-uv run python -m tools.stage_wm_run --set configs/wm/catchem_cece_control --out build/protos/cece_met_catchem/run_wm_catchem_cece_control_np6 --manifest data/C48_realistic/manifest.yaml --extdata data/C48_realistic/ExtData
+uv run python -m tools.stage_wm_run --rung catchem_cece_control --set configs/wm/catchem_cece_control --out build/protos/cece_met_catchem/run_wm_catchem_cece_control_np6 --manifest data/C48_realistic/manifest.yaml
 ```
 
 ```bash
 tools/ci.sh test wm
 ```
 
-- **Staged:** the five YAML files of the set copied unmodified; `CATChem_species.yml` copied from the CATChem submodule; `ExtData` linked (the realistic mock data; the only link since section 22, when the `streams` link to the window files went); `fd.yaml`, the prototype's base dictionary with `fd_extemis.yaml` appended; `ufs.configure`, the set's `ufs.configure.atmaero_cece.IN` with its placeholders filled (`proto_met`, `catchem`, `cece`, PET bounds `0 5`, one thread, `ESMF_LOGKIND_MULTI`, the manifest's coupling step) followed by a delimited block of the five keys only the prototype driver reads (`prototype:`, `manifest:`, `data_root:`, `field_dictionary:`, `grid_source:`). The tool replaces only an empty directory or one it staged (marker `.wm_run_staged`); `--verify` compares a directory with the set again. `--pets` must be a multiple of six (exit 2 otherwise, as in the generator), and the tool runs from any working directory: the species file and the base dictionary resolve against the repository root.
+- **Staged:** the five YAML files of the set copied unmodified; `CATChem_species.yml` copied from the CATChem submodule; `ExtData` linked to the manifest's directory (the realistic mock data; `--extdata` names another target; the only link since section 22, when the `streams` link to the window files went); `fd.yaml`, the prototype's base dictionary with `fd_extemis.yaml` appended; `ufs.configure`, the set's `ufs.configure.atmaero_cece.IN` with its placeholders filled (`proto_met`, `catchem`, `cece`, PET bounds `0 5`, one thread, `ESMF_LOGKIND_MULTI`, the manifest's coupling step) followed by a delimited block of the five keys only the prototype driver reads (`prototype:`, `manifest:`, `data_root:`, `field_dictionary:`, `grid_source:`). The tool replaces only an empty directory or one it staged (marker `.wm_run_staged`); `--verify` compares a directory with the set again. `--rung` names the rung the set was generated for (it gives the file list, the hosted imports and the run's name; section 24). `--pets` must be a multiple of six (exit 2 otherwise), and the tool runs from any working directory: the species file and the base dictionary resolve against the repository root.
 - **Driver:** `catchem_config_file:`, `catchem_field_mapping_file:` and `cece_config_file:` are now optional and default to `CATChem_new_config.yml`, `CATChem_field_mapping.yml` and `cece.yaml` in the run directory, so the weather model's configure file needs no prototype path key. No `met_hosted_imports::`, so the run sequence is the pushed one line for line, and there is no conservation check (the realistic run keeps those).
 - **What runs:** CATChem's production science config, all seven processes (`seasalt`, `dust`, `carbchem`, `settling`, `drydep`, `so4chem`, `wetdep`), on the analytic meteorology with the manifest's fifteen host tracers, the optics tables of section 15, 120 steps at C48 on 6 PETs. `grid.number_of_levels: 64` and the 2024 dates in the production file do no harm: the cap takes levels and clock from the host.
 - **Tests (`wm`):** `stage_wm_catchem_cece_control`; `proto_wm_catchem_cece_control` (passes on `wm_catchem_cece_control: completed 120 steps`; stdout to `wm_stdout.txt`, mpiexec's status to `wm_exit_status.txt`); `exit_wm_catchem_cece_control` (the status is 0) with its failure case `exit_wm_nonzero_fails` (also `ci`); `stdout_wm_catchem_cece_control` (no `CATChem ERROR`, no `ERROR LOCATION`, no invalid wavelength, no double free, no signal); `verify_wm_catchem_cece_control` (the directory still holds the set unmodified after the run); `log_wm_catchem_cece_control` (the realistic log evidence without the hosted imports, the driver's default file names, no ERROR line in a PET log, at most 1.7 GB per PET).
@@ -1151,19 +1152,19 @@ Two things read differently from before. The hosted totals of a step are now rec
 | `fd_extemis.yaml` | the 33 emission entries, a fragment to append to `fd_ufs.yaml` |
 | `ufs.configure.atmaero_cece.IN` | the weather model's `ufs.configure.atmaero.IN` with the CECE block and the two CECE run-sequence lines added, placeholders (`@[cece_model]`, `@[cece_petlist_bounds]`, `@[cece_omp_num_threads]`) included |
 
-The generator writes it in its run-directory layout, with a four-line provenance comment and no time stamp or absolute path, so two runs give the same bytes:
+The generator writes it as rung `catchem_cece_control` (the ladder row names the category defaults and CATChem's production science config as the base), with a four-line provenance comment and no time stamp or absolute path, so two runs give the same bytes:
 
 ```bash
-uv run python -m tools.gen_configs --layout run-dir --from-defaults tools/defaults/manifest_realistic.yaml --defaults tools/defaults/gen_configs_realistic.yaml --catchem-base-config extern/CATChem/tests/Configs/Default/CATChem_new_config.yml --resolution C96 --out build/wm_configs/catchem_cece_control
+uv run python -m tools.gen_configs --rung catchem_cece_control --from-defaults tools/defaults/manifest_realistic.yaml --resolution C96 --out build/wm_configs/catchem_cece_control
 ```
 
-The build runs that command on every build (target `wm_configs_catchem_cece_control`, into the build tree, never the source tree). To refresh the checked-in copy after a change to a defaults file, the base config or the generator, then review the diff and commit it:
+The build runs that command on every build (target `wm_configs_catchem_cece_control`, into the build tree, never the source tree). To refresh the checked-in copy after a change to the ladder, a defaults file, the base config or the generator, then review the diff and commit it:
 
 ```bash
 cmake --build build --target update_wm_configs_catchem_cece_control
 ```
 
-To see what the set changes against the production files, diff `CATChem_new_config.yml` and `CATChem_emission.yml` against `extern/CATChem/tests/Configs/Default/`, and the template against `tests/parm/ufs.configure.atmaero.IN` of the weather model (a byte copy at `5651397` is the fixture `tools/tests/fixtures/ufs.configure.atmaero.IN`; `tools/tests/test_wm_configs.py` holds each of these comparisons as a test). `--layout absolute` (the default) is the layout the prototype runs use: absolute paths, `esm.configure` and the generation record; `--pets` is required there only. `configs/wm/` is excluded from the whitespace, end-of-file, yamlfix and yamllint hooks, because a hook that rewrote a generated file would break the byte comparison. The resolution is `C96` by default and changes nothing in the files: the grid comes from the host field.
+To see what the set changes against the production files, diff `CATChem_new_config.yml` and `CATChem_emission.yml` against `extern/CATChem/tests/Configs/Default/`, and the template against `tests/parm/ufs.configure.atmaero.IN` of the weather model (a byte copy at `5651397` is the fixture `tools/tests/fixtures/ufs.configure.atmaero.IN`; `tools/tests/test_wm_configs.py` holds each of these comparisons as a test). The run-directory layout is the only one since issue #21: the absolute layout the prototype runs used (absolute paths, `esm.configure`, the generation record, `--pets`) is gone, and every prototype run is staged from such a set (section 24). `configs/wm/` is excluded from the whitespace, end-of-file, yamlfix and yamllint hooks, because a hook that rewrote a generated file would break the byte comparison. The resolution is `C96` by default and changes nothing in the files: the grid comes from the host field.
 
 Running the set unmodified is the `wm` label, described at the end of section 16.
 
@@ -1824,3 +1825,127 @@ The mock daily files carry `hours since <day> 00:00:00` and a `standard` calenda
 ### Not run
 
 The weather-model test with the regenerated config. It needs the CATChem change committed, the weather model's CATChem pin moved, and `catchem_control` rerun on Ursa against the same baseline.
+
+## 24. The ladder: one generator layout, one table of rungs (issue #21, 2026-12-21)
+
+Until this task the five configurations a prototype can run were made five ways: two CMake templates and two hand-written science configs (tasks 3 and 4), the generator's absolute layout (tasks 6 and 7c), and the generator's run-directory layout staged by `tools/stage_wm_run.py` (the checked-in weather-model set). They are now five rows of one file, `tools/defaults/ladder.yaml`, generated by one layout and run from a staged directory, all of them. Nothing under `extern/` changed, and `configs/wm/catchem_cece_control/` is byte for byte what it was.
+
+### The rungs
+
+| Rung (`--rung`) | Components | Data | Processes and pathway | Adds over the rung below | Tests (`ci` unless noted) | Run time (C48, 6 PETs, 120 steps) | Memory per PET at end | Generate, then stage |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `met_catchem` | `ATM CHM` | analytic meteorology; no inventory | `seasalt` nuopc, `extemis` off | the driver, MET and CATChem's cap on the mosaic grid, CATChem's diagnostics | `gen_configs_met_catchem_c48`, `stage_`/`proto_`/`verify_met_catchem`, `_np12`, `_bad_petcount`; `_local` (`local`), `_c96` (`c96`) | 30.3 s (12 PETs: 18.5 s) | 297 MB (12 PETs: 200 MB) | `gen_configs --rung met_catchem --manifest data/C48/manifest.yaml --out build/gen/met_catchem_C48`; `stage_wm_run --rung met_catchem --set build/gen/met_catchem_C48 --out build/protos/met_catchem/run_C48_np6 --manifest data/C48/manifest.yaml --pets 6` |
+| `cece_met` | `ATM CECE` | `anthro/NO` of the analytic inventories, one level | none (no CATChem) | CECE on the host's tile grid; one export, hosted by MET; conservation at the 24 hourly stamps | `gen_configs_cece_met_c48`, `cece_config_valid`, `stage_`/`proto_`/`verify_cece_met`, `_np12`, `log_cece_met`, `log_cece_met_np12`, `conservation_cece`, `conservation_cece_np12`, `totals_cece_np12_equal_np6`, the two fault cases; `_c96`, `_c96_np24` (`c96`) | 12.2 s (12 PETs: 9.1 s) | 153 MB (12 PETs: 112 MB) | `gen_configs --rung cece_met --manifest data/C48/manifest.yaml --out build/gen/cece_met_C48`; `stage_wm_run --rung cece_met --set build/gen/cece_met_C48 --out build/protos/cece_met/run_C48_np6 --manifest data/C48/manifest.yaml --pets 6` |
+| `cece_met_catchem` | `ATM CHM CECE` | the analytic inventories: 6 categories, 20 variables, 127 levels | `seasalt` nuopc, `extemis` nuopc | CATChem consuming CECE's 20 exports by reference; MET hosts `anthro/SO2` | `gen_configs_c48`, `gen_configs_cece_valid`, `stage_`/`proto_`/`verify_cece_met_catchem`, `_np12`, `log_`, `growth_`, `conservation_cece_met_catchem`, the unconnected-import failure case (`gen_configs_c48_unconnected`); `_c96` (`c96`), `_profile` (`profile`) | 72.3 s (12 PETs: 67.5 s) | 619 MB (12 PETs: 425 MB) | `gen_configs --rung cece_met_catchem --manifest data/C48/manifest.yaml --out build/gen/C48`; `stage_wm_run --rung cece_met_catchem --set build/gen/C48 --out build/protos/cece_met_catchem/run_C48_np6 --manifest data/C48/manifest.yaml --pets 6` |
+| `cece_met_catchem_realistic` | `ATM CHM CECE` | the realistic mock `ExtData`: 18 gridded categories, 33 variables, daily series by date token | `seasalt` nuopc, `extemis` nuopc | CATChem's production categories, files, time axes and units; MET hosts `anthro1/SO2` and `dust/sep` | `gen_configs_realistic`, `gen_configs_realistic_cece_valid`, `stage_`/`proto_`/`verify_cece_met_catchem_realistic`, `log_`, `timing_`, `growth_`, the two `conservation_` checks | 74.4 s | 823 MB | `gen_configs --rung cece_met_catchem_realistic --manifest data/C48_realistic/manifest.yaml --out build/gen/C48_realistic`; `stage_wm_run --rung cece_met_catchem_realistic --set build/gen/C48_realistic --out build/protos/cece_met_catchem/run_C48_realistic_np6 --manifest data/C48_realistic/manifest.yaml --pets 6` |
+| `catchem_cece_control` | `ATM CHM CECE` | the realistic mock `ExtData` | `extemis`, `seasalt`, `dust`, `drydep`, `wetdep`, `settling`, `so4chem`, `carbchem`, all nuopc | CATChem's production science config with every process; the set is checked in (`configs/wm/catchem_cece_control`) and staged unmodified; no hosted import | `wm_configs_catchem_cece_control_in_sync`, `_stale_copy_fails`; label `wm`: `stage_`/`proto_`/`verify_wm_catchem_cece_control`, `exit_wm_`, `stdout_wm_`, `log_wm_` | 335.4 s | 1.35 GB | `gen_configs --rung catchem_cece_control --from-defaults tools/defaults/manifest_realistic.yaml --resolution C96 --out build/wm_configs/catchem_cece_control`; `stage_wm_run --rung catchem_cece_control --set configs/wm/catchem_cece_control --out build/protos/cece_met_catchem/run_wm_catchem_cece_control_np6 --manifest data/C48_realistic/manifest.yaml` |
+
+Both tools are run as `uv run python -m tools.<name>` from the repository root. The run itself is `mpirun -np <pets> <build>/protos/met_catchem/esmApp` in the staged directory (`esmApp` reads `./ufs.configure` by default). Times and memory are from the cloud builder's amd64 node on 2026-12-21 (`tools/ci.sh test ci`, `tools/ci.sh test wm`): CTest's time of the `proto_` test, and the largest resident memory over the PETs on the driver's end-of-run line.
+
+### The ladder file
+
+`tools/defaults/ladder.yaml`, read by `tools/ladder.py` (`PROTOS_LADDER` or `--ladder` names another file):
+
+| Key | Meaning |
+| --- | --- |
+| `drivers[]` | one row per component list: `components`, `template` (the name of the driver template the generator writes) and `run_sequence`. A rung whose list has no row is a usage error |
+| `rungs.<name>.components` | the `EARTH_component_list`, in initialize order |
+| `prototype` | the run's name: the summary line, the driver component, the CTest pass expression (`--prototype` of staging overrides) |
+| `category_defaults` | `tools/defaults/gen_configs.yaml` or `gen_configs_realistic.yaml` (`--defaults` of the generator overrides) |
+| `catchem_base_config` | a CATChem science config to patch instead of writing the reduced one (`catchem_cece_control`: the production file) |
+| `pathways` | process → `nuopc` (the process runs in CATChem's NUOPC cap), `ccpp` (refused until issue #30) or `'off'`; it must name exactly the processes of the science config written. Keep `'off'` quoted: YAML 1.1 reads a bare `off` as false, and the model says so |
+| `catchem_diagnostics` | CATChem's NetCDF diagnostics on (`met_catchem`); `--no-catchem-diagnostics` turns them off for the `local` variant |
+| `cece.only`, `cece.nz` | CECE reads only these `<category>/<variable>` pairs, at this level count (`cece_met`: `anthro/NO`, 1) |
+| `hosted_imports` | the CECE exports MET also consumes; staging writes them as `met_hosted_imports::` |
+| `checked_in` | the hard copy under `configs/wm/<rung>` (`catchem_cece_control` only: the other rungs run on mock data and are not destined for the weather model) |
+
+Files a rung's set holds, no more and no fewer (`tools/tests/test_wm_configs.py` holds the table):
+
+| Rung | Files |
+| --- | --- |
+| `met_catchem` | `CATChem_new_config.yml` (`extemis: {activate: false}`, no `emission_filename`), `CATChem_field_mapping.yml` (no `extemis/` entry), `ufs.configure.atmaero.IN` |
+| `cece_met` | `cece.yaml`, `fd_extemis.yaml`, `ufs.configure.atm_cece.IN` |
+| the three `ATM CHM CECE` rungs | `cece.yaml`, `CATChem_new_config.yml`, `CATChem_emission.yml`, `CATChem_field_mapping.yml`, `fd_extemis.yaml`, `ufs.configure.atmaero_cece.IN` |
+
+The three templates carry the weather model's atparse placeholders and `Verbosity = 0`. `ufs.configure.atmaero.IN` equals the weather model's file of that name (the fixture `tools/tests/fixtures/ufs.configure.atmaero.IN`) once the provenance header is dropped. For the other two the rule is read both ways: drop from the template the lines of the components the weather-model file lacks (`CECE`), and from the weather-model file the lines of the components the rung lacks (`CHM`, for `cece_met`); what is left of each is identical.
+
+### Staging
+
+`tools/stage_wm_run.py --rung <name> --set <dir> --out <run dir> --manifest <manifest>` writes the run directory:
+
+| Option | Meaning |
+| --- | --- |
+| `--pets N` | PET count, a multiple of 6 (default 6): the `<label>_petlist_bounds` of the filled template |
+| `--regdecomp NX NY` | `regdecomp_per_tile:` in the prototype's block (product = N / 6; default `1 x N/6`) |
+| `--grid-source mosaic\|analytic` | `analytic` is the file-free debug grid of the `local` variant |
+| `--fault component_order\|phase_order` | a failure case: CECE listed before ATM, or `ATM phase2` before `ATM phase1`. Not combinable with `--verify` |
+| `--extdata DIR` | another target for the `ExtData` link (default: `ExtData` beside the manifest) |
+| `--prototype`, `--data-root`, `--ladder`, `--log-level` | the run's name (default: the rung's), the directory the manifest's paths are relative to, another ladder, the log level |
+| `--verify` | compare the directory with the set instead of staging: the YAML files byte for byte, `ufs.configure` starting with the filled template |
+
+The directory holds the rung's YAML files copied unmodified, `CATChem_species.yml` when the rung has `CHM`, `fd.yaml` (the base dictionary plus `fd_extemis.yaml` when the set has one), one link per first path component of the data paths in the set's `cece.yaml` (`inventories` or `ExtData`, to the directory of that name beside the manifest; none without `CECE`), and `ufs.configure`: the filled template, a delimiter line, then the keys only the prototype driver reads (`prototype:`, `manifest:`, `data_root:`, `field_dictionary:`, `grid_source:`, `regdecomp_per_tile:` when given, `catchem_field_mapping_file:` when the set has no mapping, and `met_hosted_imports::` when the rung hosts imports).
+
+**The hosted imports and the `CECE -> ATM` connector.** The templates have the weather model's run sequence, which has no `CECE -> ATM`: the weather model's ATM consumes nothing from CECE. MET does, for the conservation checks, so the driver adds the line. With rows in `met_hosted_imports::` and a CECE component, `proto_driver.F90` inserts `<CECE label> -> <ATM label>` before `<ATM label> phase2` in the run sequence it ingests and logs `driver: run sequence line "CECE -> ATM" added before "ATM phase2" (1 hosted import(s))`; a sequence that already has the line is left alone, and one without `ATM phase2` fails by name. `log_cece_met` and the two three-component log checks require the line. `catchem_cece_control` hosts nothing, so its sequence runs as written.
+
+### Usage errors (exit 2)
+
+| Command | Message |
+| --- | --- |
+| a ladder whose rung lists `CHM CECE` | `rung <name>: no driver template for the component list CHM CECE` |
+| `--rung nosuch` | `no rung 'nosuch' in the ladder; it has met_catchem, cece_met, ...` |
+| a pathway of `ccpp` | names the process and `benkozi/ufs-chem-coupling-protos#30` |
+| `nuopc` on a rung without `CHM` | names the process |
+| `extemis: nuopc` on a rung without `CECE` (and no `--catchem-source-files`) | `process extemis: the nuopc pathway needs CECE ...` |
+| a pathway map that is not exactly the science config's processes | `missing: <process>` or `not a process of it: <process>` |
+| a bare `off` in the ladder | says to write `'off'` in quotes |
+| `gen_configs --layout absolute` | the absolute layout was removed; `--pets` and `--regdecomp` are staging options |
+| `gen_configs --pets N`, `--regdecomp NX NY` | options of `tools/stage_wm_run.py` now |
+| `stage_wm_run --pets 4`, `--regdecomp` with the wrong product, `--fault` with `--verify`, a fault the rung's components cannot have | the PET rule, the product, or the option |
+
+Staging exits 1 (not 2) for what it finds in its inputs: a set that is not the rung's file list, a hosted import that is not a manifest variable or not an export of the set's `cece.yaml`, a missing daily file of a series, an unreadable manifest, a directory it did not stage.
+
+### Renamed and new tests
+
+| Before | Now | Why |
+| --- | --- | --- |
+| `gen_configs_c48_np12` | retired; `stage_cece_met_catchem_np12` | one set serves both PET counts: the PET count is a staging option |
+| (none) | `gen_configs_met_catchem_c48`, `gen_configs_met_catchem_c96` (`c96`), `gen_configs_met_catchem_c48_local` (`local`), `gen_configs_cece_met_c48`, `gen_configs_cece_met_c96` (`c96`) | rungs 1 and 2 are generated |
+| (none) | `stage_<run>` for every prototype run and `verify_<run>` for every run without a fault | every run is staged |
+
+Every other test keeps its name. The fixtures follow the run's name: `<run>_staged` (set up by `stage_<run>`) and `<run>_run` (by `proto_<run>`).
+
+### Adding a rung
+
+1. A `drivers:` row, if the component list is new (`ATM` alone: `components: [ATM]`, `template: ufs.configure.atm.IN`, `run_sequence: [ATM phase1, ATM phase2]`).
+2. A `rungs:` row.
+3. `protos_rung_set(...)` in `tests/genconfigs/CMakeLists.txt` and `protos_rung_run(...)` in a prototype directory (`cmake/rung.cmake` documents both).
+4. A row in `RUNG_FILES` and `RUNG_PATHWAYS` of `tools/tests/test_wm_configs.py`, and one in the table above.
+5. For a set to check in: `checked_in: configs/wm/<rung>` and one `protos_wm_config_set(RUNG <rung> ...)` call in the top-level `CMakeLists.txt`.
+
+### Removed
+
+`protos/met_catchem/esm.configure.in`, `protos/cece_met/esm.configure.in`, `configs/prescribed/cece_met/cece_anthro_no.yaml.in`, `configs/prescribed/met_catchem/CATChem_new_config.yml` and its `_nodiag` twin (`fd_protos.yaml` stays: it is the base dictionary); the generator's absolute layout with `esm.configure` and `gen_configs_manifest.yaml`; `--catchem-base-config` (the rung names it); the setting `PROTOS_GEN_DEFAULTS` (the rung names its category defaults; `PROTOS_LADDER` is new); the configure-time rendering of the step and the CECE clock in CMake.
+
+### Measured (2026-12-21, cloud builder amd64 node unless noted)
+
+| Run | Result |
+| --- | --- |
+| baseline before any edit: `tools/ci.sh test ci` at `516d2e0` | 58 of 58 in 338.8 s; conservation as printed 1.530e-06 (`cece_met` at 6 and 12 PETs, the analytic three-component run), 1.036e-15 (12 against 6 PETs), 1.513e-05 (`anthro1/SO2`), 1.791e-03 (`dust/sep`) |
+| red: `proto_cece_met` on a staged directory, the driver without the connector insertion | fails at initialize as expected: `MET: hosted import extemis_anthro_NO is not connected: no component exports it` (`proto_met.F90:335`) |
+| `tools/ci.sh test ci` | **79 of 79 in 328.0 s**: 57 of the 58 baseline names (all but the retired `gen_configs_c48_np12`) and the 22 new `gen_configs_`, `stage_` and `verify_` tests. The five conservation values are the baseline's digit for digit. `proto_cece_met`'s PET logs have `driver: run sequence line "CECE -> ATM" added before "ATM phase2" (1 hosted import(s))`: `NUOPC_FreeFormatAdd(line=)` inserts under ESMF 8.9.1 |
+| run times against the baseline (s) | `met_catchem` 30.3 (32.9), 12 PETs 18.5 (22.8); `cece_met` 12.2 (13.0), 12 PETs 9.1 (11.1); `cece_met_catchem` 72.3 (74.1), 12 PETs 67.5 (69.2); realistic 74.4 (76.6) |
+| memory per PET at end against the baseline (MB) | `met_catchem` 297 (296); `cece_met` **153 (314)**, 12 PETs 112 (273); `cece_met_catchem` 619 (619), 12 PETs 425 (423); realistic 823 (826). `cece_met` halves: its generated `cece.yaml` carries the AMIO pool sizes of the category defaults (`cece_amio`: two buffers of 4 MiB per file, no prefetch), where the hand-written file took CECE's own (section 13). The NUOPC verbosity also went from `high` to `0` in the same change; no run separates the two |
+| `Verbosity = 0` on rungs 1 to 4 (was `high` on 1 and 2, `low` on 3 and 4) | every log check passes unchanged: no line a check requires depends on the NUOPC attribute |
+| `tools/ci.sh test wm` | 9 of 9 in 343.8 s: the run 335.4 s, `completed 120 steps`, exit status 0, no `CATChem ERROR` in `wm_stdout.txt`, 1.35 GB per PET at the end (peak 1.50 GB), `verify_wm_catchem_cece_control` passes; its `ufs.configure` has no hosted table and its PET logs no added line |
+| `tools/ci.sh test local` | 5 of 5: `proto_met_catchem_local` on the directory staged with `--grid-source analytic` from the set generated with `--no-catchem-diagnostics`, 120 steps in 30.3 s, no `catchem_diag` directory |
+| `uv run pytest tools/tests --cov` (this Mac) | 364 passed, 100 % |
+| `uv run pre-commit run --all-files` and the same on the four new files (this Mac) | clean |
+| the generator on this Mac against the sets of `516d2e0` | realistic C48 and `catchem_cece_control` byte-identical; analytic C48 identical apart from the template it now also holds (`ufs.configure.atmaero_cece.IN`) |
+| the `c96` registrations on this Mac's C96 mock data (a stub configure of the test registrations, no model run) | the three `gen_configs_*_c96` tests, the four `stage_*_c96*` and the four `verify_*_c96*` pass; `stage_cece_met_c96_np24` writes `regdecomp_per_tile: 2 2` and PET bounds `0 23` |
+
+### Not run
+
+- The `c96` label's model runs (`proto_met_catchem_c96`, `proto_cece_met_c96`, `proto_cece_met_c96_np24`, `proto_cece_met_catchem_c96`): registered on staged directories, generated and staged on this Mac, not run. The Gaea C7 run below covers them.
+- The `profile` label (`proto_cece_met_catchem_profile` now runs a staged directory too): staged and verified on this Mac, not run.
+- The by-hand command lines of sections 9, 10, 12 and 16 as rewritten in this task. Their generate and stage parts are the commands the CTest registrations ran; `esmApp` without an argument (its default is now `./ufs.configure`) was not run: every test passes the name.
+- Gaea C7 through ufs-chem-assay (`config/gaea-c7.yaml`, ESMF 9.0.0b17, labels `ci` and `c96`), which also exercises the driver's run-sequence insertion under ESMF 9: after the branch is pushed, `ufs-chem-assay run --config-file=config/gaea-c7.yaml --application ufs-chem-coupling-protos --stage source --stage build --stage test --override applications:ufs-chem-coupling-protos:ref=feature/one-ladder-for-config applications:ufs-chem-coupling-protos:update_source=true` (first with `--dry-run`). Its run id and pass counts go into section 20's table.

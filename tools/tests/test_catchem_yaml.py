@@ -24,7 +24,7 @@ def manifest() -> mf.Manifest:
 
 @pytest.fixture
 def defaults() -> gd.GenDefaults:
-    return gd.GenDefaults.from_yaml(get_settings().gen_defaults_file)
+    return gd.GenDefaults.from_yaml(Path("tools/defaults/gen_configs.yaml"))
 
 
 def test_every_field_of_every_model_has_a_description() -> None:
@@ -138,10 +138,12 @@ def test_science_config_switches_the_gridded_categories_to_imports(
     config = cy.science_config(
         manifest,
         defaults,
+        name="cece_met_catchem",
         species_file=Path("/abs/species.yml"),
         emission_file=Path("/abs/emission.yml"),
     )
     doc = yaml.safe_load(yaml.safe_dump(config.to_mapping()))
+    assert doc["simulation"]["name"] == "cece_met_catchem"
     assert doc["simulation"]["start_date"] == "20210322 0600"
     assert doc["simulation"]["end_date"] == "20210323 0600"
     assert doc["simulation"]["species_filename"] == "/abs/species.yml"
@@ -181,10 +183,12 @@ def test_science_config_can_name_the_manifest_files(
     config = cy.science_config(
         manifest,
         defaults,
+        name="p",
         species_file=Path("/s.yml"),
         emission_file=Path("/e.yml"),
-        source_files=True,
-        data_root=Path("/root"),
+        extemis=cy.extemis_block(
+            manifest, defaults, source_files=True, data_root=Path("/root")
+        ),
     )
     doc = yaml.safe_load(yaml.safe_dump(config.to_mapping()))
     assert (
@@ -197,6 +201,68 @@ def test_science_config_can_name_the_manifest_files(
         "gridded": False,
     }
     assert cy.ScienceConfig.from_mapping(doc) == config
+
+
+def test_the_manifest_files_stand_as_written_without_a_data_root(
+    manifest: mf.Manifest, defaults: gd.GenDefaults
+) -> None:
+    # a set's manifest names its files as the run directory sees them
+    ext = cy.extemis_block(manifest, defaults, source_files=True)
+    assert ext.categories["anthro"].source_file == "data/C48/inventories/anthro.nc"
+
+
+def test_a_run_without_external_emissions(
+    manifest: mf.Manifest, defaults: gd.GenDefaults, tmp_path: Path
+) -> None:
+    """The pathways off: extemis is `activate: false` alone, no emission map is named, sea salt can be off too."""
+    config = cy.science_config(
+        manifest,
+        defaults,
+        name="met_catchem",
+        species_file="./CATChem_species.yml",
+        emission_file=None,
+        extemis=cy.extemis_off(),
+        diagnostics=True,
+    )
+    doc = yaml.safe_load(yaml.safe_dump(config.to_mapping()))
+    assert doc["processes"]["extemis"] == {"activate": False}
+    assert "emission_filename" not in doc["simulation"]
+    assert doc["processes"]["seasalt"]["activate"] is True
+    assert doc["run_phases"]["proto"]["processes"] == ["seasalt"]
+    assert "no external emissions" in doc["run_phases"]["proto"]["description"]
+    # the rung's switch wins over the defaults' (off in the checked-in file)
+    assert defaults.diagnostics.enabled is False
+    assert doc["diagnostics"]["output"]["enabled"] is True
+    path = tmp_path / "CATChem_new_config.yml"
+    config.to_yaml(path)
+    assert cy.ScienceConfig.from_mapping(yaml.safe_load(path.read_text())) == config
+    quiet = cy.science_config(
+        manifest,
+        defaults,
+        name="p",
+        species_file="./s.yml",
+        emission_file=None,
+        seasalt=False,
+        extemis=cy.extemis_off(),
+    )
+    assert quiet.processes.seasalt.activate is False
+    assert quiet.run_phases["proto"].processes == []
+    assert quiet.diagnostics.output.enabled is False
+    # an extemis block that is off but configured keeps its categories
+    configured = cy.extemis_block(manifest, defaults).model_copy(
+        update={"activate": False}
+    )
+    assert not configured.is_off
+    assert "anthro" in configured.to_mapping()
+
+
+def test_the_base_mapping_without_emission_entries(manifest: mf.Manifest) -> None:
+    base = cy.load_field_mapping(REPO_ROOT / get_settings().catchem_field_mapping)
+    merged = cy.merged_mapping(base, manifest)
+    plain = cy.without_emission_entries(merged)
+    assert not [e for e in plain.import_fields if cy.is_emission_entry(e)]
+    assert plain.export_fields == base.export_fields
+    assert cy.without_emission_entries(plain) == plain
 
 
 def test_an_absent_source_reads_back_as_catchems_default() -> None:
@@ -339,7 +405,11 @@ def test_realistic_science_config(
 ) -> None:
     manifest, defaults = realistic
     config = cy.science_config(
-        manifest, defaults, species_file=Path("/s.yml"), emission_file=Path("/e.yml")
+        manifest,
+        defaults,
+        name="p",
+        species_file=Path("/s.yml"),
+        emission_file=Path("/e.yml"),
     )
     doc = yaml.safe_load(yaml.safe_dump(config.to_mapping()))
     ext = doc["processes"]["extemis"]
@@ -382,5 +452,9 @@ def test_an_inactive_category_with_variables_is_an_error(
     )
     with pytest.raises(cy.ConfigError, match="fire"):
         cy.science_config(
-            manifest, broken, species_file=Path("/s"), emission_file=Path("/e")
+            manifest,
+            broken,
+            name="p",
+            species_file=Path("/s"),
+            emission_file=Path("/e"),
         )

@@ -215,15 +215,18 @@ def cece_config(
     amio: gd.CeceAmio,
     omit: frozenset[tuple[str, str]] = frozenset(),
     time_interpolation: Mapping[str, gd.TimeInterpolation] | None = None,
+    nz: int | None = None,
 ) -> CeceConfig:
     """The CECE YAML for the manifest; `omit` (category, variable) pairs are neither read nor exported.
 
     `omit` exists for the unconnected-import failure case (gen_configs --cece-omit): CATChem still advertises
     the field, CECE does not provide it. A category with every variable omitted has no stream, nor has a point
-    table. `time_interpolation` maps a category to CATChem's linear or none (default linear).
+    table. `time_interpolation` maps a category to CATChem's linear or none (default linear). `nz` is the
+    level count of the driver grid and of every 3-D export (default: the manifest's n_levels); a rung that
+    exports surface fields only runs CECE on one level.
     """
     interpolation = time_interpolation or {}
-    nz = manifest.clock.n_levels
+    nz = manifest.clock.n_levels if nz is None else nz
     streams: list[Stream] = []
     species: dict[str, list[SpeciesLayer]] = {}
     exports: dict[str, ExportField] = {}

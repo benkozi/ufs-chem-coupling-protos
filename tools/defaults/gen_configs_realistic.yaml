@@ -1,19 +1,16 @@
-# Parameter set of the config generator (tools/gen_configs.py) for the realistic profile (issue  # 18): CATChem's
-# production categories of tests/Configs/Default/CATChem_new_config.yml (apply_method, vertical_dist, plume_rise,
-# diurnal_bb, use_oc_fbb, scale_factor) and the production emission map of CATChem_emission.yml (the fan-out of
-# fire's biomass, SO2 to so2 and so4, the MET_* targets of the FENGSHA inputs), for the manifest
+# Category defaults of the config generator (tools/gen_configs.py) for the realistic profile (issue 18):
+# CATChem's production categories of tests/Configs/Default/CATChem_new_config.yml (apply_method, vertical_dist,
+# plume_rise, diurnal_bb, use_oc_fbb, scale_factor) and the production emission map of CATChem_emission.yml (the
+# fan-out of fire's biomass, SO2 to so2 and so4, the MET_* targets of the FENGSHA inputs), for the manifest
 # tools/defaults/manifest_realistic.yaml.
-# Select with `gen_configs --defaults tools/defaults/gen_configs_realistic.yaml` (or PROTOS_GEN_DEFAULTS). The
-# shared keys (prototype, verbosity, processes, diagnostics, run_sequence, cece_amio) must equal the analytic
-# file's (a test checks); `prototype` is also the esmApp pass line and the ESMF log prefix the CTest specs match.
-# Parsed by tools.gen_defaults.GenDefaults. Edit here, not in Python.
+# The rungs cece_met_catchem_realistic and catchem_cece_control of tools/defaults/ladder.yaml name this file
+# (category_defaults); what makes a run (components, processes, run sequence, hosted imports, name) is the
+# ladder's. The shared keys (seasalt_scheme, diagnostics, cece_amio) must equal the analytic file's (a test
+# checks). Parsed by tools.gen_defaults.GenDefaults. Edit here, not in Python.
 #
 # volcano is the volcanic point table (format volcano in CATChem): written inactive, no map entry, no import,
 # no CECE stream (CECE has no point path, ufs-community/CECE#167). CATChem's own `point` block is always off.
 # daily_hold and monthly_anchor are not written: absent from the production config and inert on the import path.
-# MET also consumes two CECE exports (met_hosted_imports::) and writes their per-level totals: anthro1/SO2 from
-# the daily CEDS files and dust/sep from the timeless soil file (sep has no fill cells; clayfrac and sandfrac are
-# fill over the ocean, as in the real file); the conservation checks read them.
 # time_interpolation: CATChem's key on its file path (absent in the production config means none). none holds the
 # record of the current period (anthro1, anthro2, ship: a CEDS day, switching at 00Z; gmi: a month) and becomes
 # CECE's tintalgo nearest; linear (the default here, as in the production config for every other category)
@@ -21,10 +18,6 @@
 # catchem_units: the realistic manifest's unit strings (as the real files spell them) -> the spellings
 # catchem_emis_apply converts (kg/m2/s, mol/mol, nmol/l); the MET_* inputs bypass the conversion, their `1` is
 # informational.
-prototype: cece_met_catchem
-verbosity: low
-processes:
-  - seasalt
 seasalt_scheme: geos12
 diagnostics:
   enabled: false
@@ -38,40 +31,6 @@ diagnostics:
     - seas3
     - seas4
     - seas5
-run_sequence:
-  - ATM phase1
-  - CECE
-  - ATM -> CHM
-  - CECE -> CHM
-  - CHM
-  - CHM -> ATM
-  - CECE -> ATM
-  - ATM phase2
-# The driver configuration of the weather-model test this set is destined for (ufs.configure.atmaero_cece.IN,
-# written in the run-directory layout): tests/parm/ufs.configure.atmaero.IN with CECE. `placeholder` is the stem
-# of the atparse variables the regression-test scripts fill. run_sequence must equal the one above without
-# `CECE -> ATM`, the connector that feeds the prototype's hosted totals (a validator checks).
-wm_driver:
-  components:
-    - label: ATM
-      placeholder: atm
-    - label: CHM
-      placeholder: chm
-    - label: CECE
-      placeholder: cece
-  run_sequence:
-    - ATM phase1
-    - CECE
-    - ATM -> CHM
-    - CECE -> CHM
-    - CHM
-    - CHM -> ATM
-    - ATM phase2
-hosted_imports:
-  - category: anthro1
-    variable: SO2
-  - category: dust
-    variable: sep
 catchem_units:
   kg/m2/s: kg/m2/s
   kg m-2 s-1: kg/m2/s
