@@ -546,6 +546,38 @@ def test_source_files_feed_extemis_without_cece(
     assert science["simulation"]["emission_filename"] == "./CATChem_emission.yml"
 
 
+def test_regenerating_another_rung_takes_the_old_rungs_files_away(
+    manifest_file: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A set directory holds the rung's files and no leftover of an earlier rung; what the generator did not write stays."""
+    out = tmp_path / "gen"
+    assert run(manifest_file, out) == 0
+    assert sorted(p.name for p in out.iterdir()) == sorted(SIX)
+    (out / "notes.txt").write_text("mine\n")
+    (out / "keep").mkdir()
+    (out / "linked.yaml").symlink_to(out / "cece.yaml")
+    with caplog.at_level(logging.INFO, logger=log.ROOT_NAME):
+        assert run(manifest_file, out, rung="met_catchem") == 0
+    assert sorted(p.name for p in out.iterdir()) == [
+        "CATChem_field_mapping.yml",
+        "CATChem_new_config.yml",
+        "keep",
+        "linked.yaml",
+        "notes.txt",
+        "ufs.configure.atmaero.IN",
+    ]
+    assert (out / "notes.txt").read_text() == "mine\n"
+    for name in ("cece.yaml", "CATChem_emission.yml", "fd_extemis.yaml"):
+        assert f"removed {out / name}" in caplog.text
+    assert f"removed {out / 'ufs.configure.atmaero_cece.IN'}" in caplog.text
+    assert f"{out / 'notes.txt'} is not a file of rung met_catchem" in caplog.text
+    # a generation that fails removes nothing
+    assert run(manifest_file, out, "--cece-omit", "anthro/NO", rung="met_catchem") == 2
+    assert run(manifest_file, out) == 0
+    assert run(manifest_file, out, "--cece-omit", "nosuch/NO", rung="cece_met") == 2
+    assert (out / "CATChem_new_config.yml").is_file()
+
+
 def test_cece_omit_leaves_one_import_unconnected(
     manifest_file: Path, tmp_path: Path
 ) -> None:

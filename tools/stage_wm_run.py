@@ -164,19 +164,32 @@ class StageRequest(Strict):
         return sources
 
     @property
-    def links(self) -> dict[str, Path]:
-        """The data directories the set's cece.yaml reads from, by the name the run directory links them under.
+    def data_paths(self) -> list[Path]:
+        """The data files the set's configurations name: cece.yaml's streams and the science config's source files.
 
-        A stream path is relative to the run directory (`ExtData/...`, `inventories/...`); its first component
-        is linked from the manifest's directory, the layout make_mock_data writes. ExtData can be given another
-        target. A rung without CECE reads no file and gets no link.
+        CATChem's own readers open a category's `source_file` in the file-path run (gen_configs
+        --catchem-source-files), with or without CECE in the run.
         """
         settings = get_settings()
-        if not self.has(settings.cece_config_filename):
-            return {}
+        paths: list[Path] = []
+        if self.has(settings.cece_config_filename):
+            paths += [Path(s.file) for s in cece_config(self).cece_data.streams]
+        if self.has(settings.catchem_config_filename):
+            paths += catchem_source_files(
+                self.config_set / settings.catchem_config_filename
+            )
+        return paths
+
+    @property
+    def links(self) -> dict[str, Path]:
+        """The data directories the set reads from, by the name the run directory links them under.
+
+        A data path is relative to the run directory (`ExtData/...`, `inventories/...`); its first component
+        is linked from the manifest's directory, the layout make_mock_data writes. ExtData can be given another
+        target. A set that names no file gets no link.
+        """
         names: list[str] = []
-        for stream in cece_config(self).cece_data.streams:
-            path = Path(stream.file)
+        for path in self.data_paths:
             if not path.is_absolute() and len(path.parts) > 1:
                 names.append(path.parts[0])
         return {
@@ -194,6 +207,39 @@ def cece_config(request: StageRequest) -> cz.CeceConfig:
         return cz.CeceConfig.from_yaml(path)
     except pydantic.ValidationError as exc:
         raise StageError(f"{path} is not a CECE configuration: {exc}") from exc
+
+
+def catchem_source_files(path: Path) -> list[Path]:
+    """The `source_file` of every category of an active `processes.extemis` in a CATChem science config.
+
+    Read as plain YAML: a rung's science config can be CATChem's production file, which has more keys than
+    the reduced model of tools/catchem_yaml.py.
+    """
+    document: object = yaml.safe_load(path.read_text())
+    processes = document.get("processes") if isinstance(document, dict) else None
+    extemis = processes.get("extemis") if isinstance(processes, dict) else None
+    if not isinstance(extemis, dict) or not extemis.get("activate"):
+        return []
+    return [
+        Path(str(category["source_file"]))
+        for category in extemis.values()
+        if isinstance(category, dict) and category.get("source_file")
+    ]
+
+
+def staged_path(request: StageRequest, file: Path) -> Path:
+    """Where the run reads a manifest file: under the --extdata directory when the ExtData link points there.
+
+    The manifest names the file under its own directory's ExtData; the run opens it through the run
+    directory's link, so with another target that is the file to look at.
+    """
+    path = cy.rooted(file, request.data_root)
+    if request.extdata is None:
+        return path
+    own = request.manifest.resolve().parent / EXTDATA
+    if not path.is_relative_to(own):
+        return path
+    return request.extdata.resolve() / path.relative_to(own)
 
 
 def read_manifest(request: StageRequest) -> mf.Manifest:
@@ -281,7 +327,7 @@ def hosted_rows(request: StageRequest) -> list[dc.HostedImportRow]:
                 standard_name=standard_name,
                 category=name,
                 variable=variable,
-                file=cy.rooted(category.file, request.data_root),
+                file=staged_path(request, category.file),
             )
         )
     return rows
@@ -295,7 +341,7 @@ def require_daily_files(request: StageRequest) -> None:
         if first.cadence != "daily" or first.is_point_table:
             continue
         for file in first.files_for(manifest.clock):
-            path = cy.rooted(file, request.data_root)
+            path = staged_path(request, file)
             if not path.is_file():
                 raise StageError(
                     f"daily file {path} does not exist (pattern {template}, categories {', '.join(categories)})"
@@ -365,7 +411,7 @@ def _check_inputs(request: StageRequest) -> None:
     for name, target in request.links.items():
         if not target.is_dir():
             raise StageError(f"{name} directory {target} does not exist")
-    if "CECE" in request.rung.components:
+    if request.data_paths:
         require_daily_files(request)
 
 

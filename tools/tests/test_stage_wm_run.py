@@ -597,3 +597,81 @@ def test_the_realistic_rung_links_extdata_and_needs_its_daily_files(
         assert sw.main(rung_argv(inputs, rung)) == 1
     assert "20210324" in caplog.text
     assert "daily file" in caplog.text
+
+
+def file_fed_ladder(root: Path) -> Path:
+    """The ladder with met_catchem running extemis: without CECE that is CATChem's own readers (the file path)."""
+    doc = yaml.safe_load((REPO_ROOT / "tools/defaults/ladder.yaml").read_text())
+    doc["rungs"]["met_catchem"]["pathways"]["extemis"] = "nuopc"
+    path = root / "ladder.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return path
+
+
+def test_a_file_fed_catchem_set_gets_its_inventories_linked(
+    analytic: dict[str, Path],
+) -> None:
+    """Without CECE the data paths are the science config's: CATChem opens them relative to the run directory."""
+    ladder = file_fed_ladder(analytic["root"])
+    config_set = analytic["root"] / "gen" / "file_fed"
+    args = ["--rung", "met_catchem", "--ladder", str(ladder), "--catchem-source-files"]
+    args += ["--manifest", str(analytic["manifest"]), "--out", str(config_set)]
+    assert gc.main([*args, "--data-root", str(analytic["root"])]) == 0
+    science = yaml.safe_load((config_set / "CATChem_new_config.yml").read_text())
+    assert (
+        science["processes"]["extemis"]["anthro"]["source_file"]
+        == "inventories/anthro.nc"
+    )
+    stage = ["--rung", "met_catchem", "--ladder", str(ladder), "--set", str(config_set)]
+    stage += ["--out", str(analytic["out"]), "--manifest", str(analytic["manifest"])]
+    stage += ["--data-root", str(analytic["root"])]
+    assert sw.main(stage) == 0
+    run = analytic["out"]
+    assert [p.name for p in run.iterdir() if p.is_symlink()] == ["inventories"]
+    assert (run / "inventories").resolve() == (
+        analytic["manifest"].parent / "inventories"
+    ).resolve()
+    assert sw.main([*stage, "--verify"]) == 0
+    # the directory the science config reads from must be there, as for a cece.yaml
+    (analytic["manifest"].parent / "inventories").rmdir()
+    assert sw.main(stage) == 1
+
+
+def test_the_extdata_override_is_where_the_daily_files_are_looked_for(
+    realistic_data: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """--extdata is the directory the run reads through its link: the daily files and MET's hosted files are its."""
+    inputs = {"manifest": realistic_data, "root": tmp_path, "out": tmp_path / "run"}
+    rung = "cece_met_catchem_realistic"
+    original = realistic_data.parent / "ExtData"
+    override = tmp_path / "elsewhere" / "ExtData"
+    shutil.copytree(original, override)
+    day = "QFED/2021/03/qfed2.emis_so2.006.20210324.nc4"
+    extra = ("--extdata", str(override))
+    # complete override, incomplete original: the run reads the override
+    (original / day).unlink()
+    assert sw.main(rung_argv(inputs, rung, *extra)) == 0
+    run = inputs["out"]
+    assert (run / "ExtData").resolve() == override.resolve()
+    rows = hosted_table(run)
+    assert all(str(override.resolve()) in row for row in rows)
+    assert sw.main(rung_argv(inputs, rung, *extra, "--verify")) == 0
+    # incomplete override, complete original: refused, by the override's path
+    shutil.copy(override / day, original / day)
+    (override / day).unlink()
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert sw.main(rung_argv(inputs, rung, *extra)) == 1
+    assert f"daily file {(override / day).resolve()}" in caplog.text
+    # without the option the manifest's own directory is read, as before
+    assert sw.main(rung_argv(inputs, rung)) == 0
+    assert all(str(original.resolve()) in row for row in hosted_table(inputs["out"]))
+
+
+def test_the_extdata_override_leaves_files_outside_extdata_alone(
+    analytic: dict[str, Path],
+) -> None:
+    # the analytic inventories are not under ExtData: MET's hosted file is the manifest's own
+    request = rung_request(analytic, "cece_met", extdata=analytic["root"] / "elsewhere")
+    inventory = (analytic["manifest"].parent / "inventories" / "anthro.nc").resolve()
+    assert sw.staged_path(request, Path("data/C48/inventories/anthro.nc")) == inventory
+    assert [row.file for row in sw.hosted_rows(request)] == [inventory]
