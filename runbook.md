@@ -110,7 +110,7 @@ On the Mac, outside the container: `uv sync --frozen`, `uv run pre-commit run --
 
 | Path | Repository | Branch | Pinned commit |
 | --- | --- | --- | --- |
-| `extern/CATChem` | `https://github.com/benkozi/CATChem.git` (fork of `ufs-community/CATChem`) | `feature/cece-coupling-proto` (task 5, cut from upstream `develop` `b22dc16`; sections 11 and 14; upstream `develop` `af0232ea` merged in on 2026-11-24, section 18) | `aa6cd078` |
+| `extern/CATChem` | `https://github.com/benkozi/CATChem.git` (fork of `ufs-community/CATChem`) | `feature/cece-coupling-ccpp` since 2026-12-22 (section 25): `feature/cece-coupling-proto` (task 5, cut from upstream `develop` `b22dc16`; sections 11 and 14; upstream `develop` `af0232ea` merged in on 2026-11-24, section 18) at `9e8085c4`, with `bbakernoaa/CATChem@feat/catchem_ccpp` `a45a6478` merged in | `0eb52fe0` |
 | `extern/CECE` | `https://github.com/benkozi/CECE.git` (fork of `ufs-community/CECE`) | `feature/multi-tile-host-decomp` (task 4, cut from upstream `develop` `25f7209`; section 10; upstream `develop` `544ad82` merged in on 2026-11-24, section 18; the corner halo, section 19) | `a44f669` (`790154c` the corner halo and its tests, `a44f669` the harness registration and the docs page, on top of `a7dd236`) |
 
 `extern/CECE` carries `extern/helm` (NOAA-EMC/HELM, `5b7edff` since section 18) and `extern/yaml-cpp`; `extern/CATChem` carries `src/external/GOCART` and `src/external/musica` (unused with `CATCHEM_BUILD_MUSICA=OFF`).
@@ -1228,7 +1228,7 @@ git -C extern/CECE merge --no-ff --no-commit FETCH_HEAD
 git -C extern/CECE submodule update --init extern/helm
 ```
 
-**CATChem.** No conflict. `src/external/musica` stays at the companion's `9a5768c6` (MUSICA main); upstream's batched gas chemistry (#220) and that MUSICA were merged textually and **were not compiled together here**: the image builds with `CATCHEM_BUILD_MUSICA=OFF` (user decision, 2026-11-24). CATChem's own CI is where that combination is proven.
+**CATChem.** No conflict. `src/external/musica` stays at the companion's `9a5768c6` (MUSICA main; back at `develop`'s `31bd9aa0` since 2026-12-22, section 25); upstream's batched gas chemistry (#220) and that MUSICA were merged textually and **were not compiled together here**: the image builds with `CATCHEM_BUILD_MUSICA=OFF` (user decision, 2026-11-24). CATChem's own CI is where that combination is proven.
 
 **CECE.** Seven files conflicted against upstream's stream geometry pipeline (#124) and logger routing (#183):
 
@@ -1957,3 +1957,76 @@ Every other test keeps its name. The fixtures follow the run's name: `<run>_stag
 - The `c96` label's model runs on the cloud builder (they ran on Gaea C7, above).
 - The `profile` label (`proto_cece_met_catchem_profile` now runs a staged directory too): staged and verified on this Mac, not run.
 - The by-hand command lines of sections 9, 10, 12 and 16 as rewritten in this task. Their generate and stage parts are the commands the CTest registrations ran; `esmApp` without an argument (its default is now `./ufs.configure`) was not run: every test passes the name.
+
+## 25. CATChem through CCPP, step 1: the CATChem pin (issue #30, 2026-12-22)
+
+Issue #30 brings CATChem's CCPP pathway into the prototypes in seven steps. This is the first: `extern/CATChem` moves to a branch that holds the prototypes' CATChem work and bbakernoaa's CCPP branch, merged here without waiting for his sync with `develop`. Nothing in the prototypes' own code changed, and no test was edited.
+
+| | |
+| --- | --- |
+| Branch | `benkozi/CATChem@feature/cece-coupling-ccpp`, cut from `feature/cece-coupling-proto` at `9e8085c4` |
+| Merge commit | `fdb6acc0` (parents `9e8085c4` and `bbakernoaa/CATChem@feat/catchem_ccpp` `a45a6478`) |
+| Pinned commit | `0eb52fe0` (the merge plus one commit of build fixes) |
+| What it brings | `drivers/ccpp` (the lifecycle scheme, one driver per process, `catchem_apply_tendency`, the context, layout, conversion and adapter modules, their `.meta` files), `src/api/CATChem_CCPP_Context.F90`, and the fork's changes to `drivers/nuopc` and the C++ core |
+| MUSICA | `src/external/musica` at `31bd9aa0`, the pin of `ufs-community/CATChem@develop` and of the fork (the prototypes' branch had `9a5768c6`) |
+
+### The merge
+
+A plain merge has 115 conflicted files, because `develop` took the fork's earlier work as one squash commit (`b22dc160`, `ufs-community/CATChem#136`). A local graft that makes the squash descend from the pull request's head moves the merge base to `84532349` and leaves six. In `extern/CATChem`:
+
+```bash
+git remote add bbakernoaa https://github.com/bbakernoaa/CATChem.git
+git remote add upstream https://github.com/ufs-community/CATChem.git
+git fetch --no-tags --no-recurse-submodules bbakernoaa feat/catchem_ccpp
+git fetch --no-tags --no-recurse-submodules upstream develop refs/pull/136/head:refs/remotes/upstream/pr136
+git switch -c feature/cece-coupling-ccpp 9e8085c4f098d9930507f652353fa5a34b22d2a8
+git replace --graft b22dc160ffb1562963fdf2bc50e9210346a6fd22 'b22dc160ffb1562963fdf2bc50e9210346a6fd22^' 9610f1b892e0af55a885df3ce5ae87cf97f900a7
+git merge --no-ff --no-commit a45a64780c1786d99c4e70db6863fdcdda1a76e0
+# resolve the six files (below), then:
+git update-index --cacheinfo 160000,31bd9aa0f1936bcd52277e5885e631fb9f0d4e65,src/external/musica
+git commit
+git submodule update --init src/external/musica
+git replace -d b22dc160ffb1562963fdf2bc50e9210346a6fd22
+```
+
+The graft is a local replacement ref; the merge commit records the true parents, and the last line removes it. git warns that the replacement drops the squash commit's GPG signature; the real commit is untouched. Cut the branch from the pinned commit, not from a local `feature/cece-coupling-proto`, which can be behind `origin`.
+
+| Conflicted file | Resolution |
+| --- | --- |
+| `drivers/nuopc/catchem_emis_data_mod.F90` | the fork's literal length for `interpolation_method` and the prototypes' `import_data` and `from_import` members |
+| `drivers/nuopc/catchem_emis_mod.F90` | the prototypes' restructured read path in `catchem_emis_update`, with the fork's change applied to it (no `ESMF_LogFoundError` return after an `ESMF_LogWrite`) |
+| `src/core/catchem_config_manager.cpp` | the `processes/extemis/source` validation stays; the watch-species block goes, as the fork validates the watch list where it parses it |
+| `src/process/gaschem/catchem_process_gaschem.cpp`, `.hpp`, `tests/test_catchem_gaschem.cpp` | the prototypes' side whole, which is `develop`'s batched MICM solver (#220). The fork's gas-phase edits (solver tolerances from the config, the photolysis product contract, a failure-injection hook, member renames) are **not carried** |
+
+Without the `git update-index` line the merge keeps MUSICA at `9a5768c6` silently: only one side had moved it.
+
+### Build fixes after the merge (`0eb52fe0`)
+
+Three breaks outside the conflicted files, each where code that `develop` or the prototypes' branch added after the fork's base meets an edit of the fork:
+
+- `src/core/catchem_config_manager.cpp`: the fork renamed `settings_node_` and `root_node_` (no trailing underscore); four uses still had the old names.
+- `src/api/CATChem_API.F90`: three interface declarations of the fork are longer than 132 columns. The API library is not compiled with `-ffree-line-length-none` (only the NUOPC targets are), so gfortran stops on them in a build that does not pass the flag itself, as the weather model does. Wrapped.
+- `drivers/nuopc/catchem_nuopc_interface.F90`, `catchem_nuopc_cap.F90`: four declarations used `NUOPC_LONG_NAME_LEN` and `NUOPC_PATH_LEN`; the fork replaced those constants with literals and dropped the import, so the four lines use 128 and 256 too.
+
+A free way to find such breaks before a cloud build: compile CATChem in the local image with keep-going (compiling works under Rosetta; only the NetCDF runs do not, section 7).
+
+```bash
+docker compose run --rm -T ci sh -c 'cmake -S /repo/superbuild -B /tmp/sb -DPROTOS_SUPERBUILD_TARGETS=catchem -DPROTOS_CATCHEM_SOURCE_DIR=/repo/extern/CATChem -DCATCHEM_ROOT=/tmp/catchem -DKokkos_ROOT=/opt/kokkos && cmake --build /tmp/sb -j12 -- -k'
+```
+
+### Measured (2026-12-22)
+
+| Check | Result |
+| --- | --- |
+| `tools/ci.sh test ci` on the cloud builder, `extern/CATChem` at the merge commit `fdb6acc0` | the image build stops in the `catchem` stage after 7 s on `catchem_config_manager.cpp` (the first break above) |
+| the superbuild's `catchem` target in the local image (`ufs-chem-coupling-protos:dev`, GCC 13, Rosetta), `0eb52fe0` | `libcc_nuopc.a` and `src/api/libCATChem.a` build, no error |
+| `tools/ci.sh test ci` on the cloud builder, `extern/CATChem` at `0eb52fe0` | **79 of 79 in 391.2 s**, the same 79 names as section 24, no test edited. ctest times: `proto_met_catchem` 46.9 s, `proto_cece_met` 12.3 s, `proto_cece_met_catchem` 88.1 s |
+| `uv run pytest tools/tests` (this Mac) | 373 passed |
+| conservation in that cloud run (max relative error) | 1.036e-15 (`cece_met`, 120 records), 1.530e-6 (analytic `anthro/SO2`), 1.513e-5 (`anthro1/SO2`), 1.791e-3 (`dust/sep`): all inside their unchanged tolerances |
+
+### Not run
+
+- The three gas-phase files and anything else behind `CATCHEM_BUILD_MUSICA`: MUSICA is off in the image, in the superbuild and in the weather model, so nothing here compiles them. With MUSICA back at `develop`'s pin, ufs-chem-assay's CATChem `--build musica` variant on Gaea C7 is expected to stop at the C++23 `<expected>` header again (the reason `fed646e9` had moved the pin).
+- The CCPP drivers: `CATCHEM_BUILD_CCPP` stays off; they are first compiled in step 2, by the prototypes' own host library.
+- CATChem's own test suite (`CATCHEM_BUILD_TESTING=OFF`), the `c96`, `wm` and `profile` labels, and Gaea C7.
+- Nothing was pushed: `feature/cece-coupling-ccpp` exists only in this checkout's `extern/CATChem` until it is pushed to `benkozi/CATChem`, and a fresh clone cannot fetch the pinned commit before that.
