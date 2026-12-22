@@ -58,6 +58,19 @@ drivers:
     component_attributes:
       ATM:
         - Diagnostic = 0
+  # CECE before the atmosphere: its exports reach ATM ahead of phase1, where a host's own physics reads them
+  # (issue 30, step 4). The `CECE -> ATM` line is part of this sequence, so the driver adds none. A named
+  # row: the list ATM CECE already has its unnamed one, and a rung takes this one with `driver:`.
+  - name: atm_cece_first
+    components:
+      - ATM
+      - CECE
+    template: ufs.configure.atm_cece_first.IN
+    run_sequence:
+      - CECE
+      - CECE -> ATM
+      - ATM phase1
+      - ATM phase2
 rungs:
   # 1. MET and CATChem: sea salt from the analytic meteorology, the only process without file inputs. CATChem's
   # NetCDF diagnostics are on (the only run that writes them).
@@ -172,3 +185,16 @@ rungs:
       dust: 'off'
       so4chem: 'off'
       carbchem: 'off'
+  # 8. CECE first and every one of its exports hosted by MET, reference shared, on the realistic inventories
+  # (issue 30, step 4). No CATChem: this is the import side of the CCPP host on its own. MET checks the
+  # imports' time at phase1 and removes its unconnected exports, as UFSATM does.
+  cece_met_all:
+    components:
+      - ATM
+      - CECE
+    driver: atm_cece_first
+    prototype: cece_met_all
+    category_defaults: tools/defaults/gen_configs_realistic.yaml
+    pathways: {}
+    hosted_imports: all
+    fv3_like: true

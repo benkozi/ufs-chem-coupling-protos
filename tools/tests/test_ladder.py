@@ -38,6 +38,8 @@ SET_FILES = {
         "ufs.configure.atmaero.IN",
     ],
     "met_catchem_ccpp": ["CATChem_new_config.yml", "ufs.configure.atm.IN"],
+    # CECE before the atmosphere, every export hosted by MET (issue #30, step 4)
+    "cece_met_all": ["cece.yaml", "fd_extemis.yaml", "ufs.configure.atm_cece_first.IN"],
 }
 EIGHT = (
     "extemis",
@@ -90,7 +92,7 @@ def test_every_field_of_every_model_has_a_description() -> None:
             assert field.description, f"{model.__name__}.{name} has no description"
 
 
-def test_the_checked_in_ladder_is_the_seven_rungs() -> None:
+def test_the_checked_in_ladder_is_these_rungs() -> None:
     assert get_settings().ladder_file == Path("tools/defaults/ladder.yaml")
     ladder = ld.Ladder.from_yaml(LADDER)
     assert list(ladder.rungs) == list(SET_FILES)
@@ -99,6 +101,14 @@ def test_the_checked_in_ladder_is_the_seven_rungs() -> None:
         ["ATM", "CECE"],
         ["ATM", "CHM", "CECE"],
         ["ATM"],
+        ["ATM", "CECE"],
+    ]
+    assert [d.name for d in ladder.drivers] == [
+        None,
+        None,
+        None,
+        None,
+        "atm_cece_first",
     ]
     # every path a rung names exists in the repository
     for name, rung in ladder.rungs.items():
@@ -142,6 +152,7 @@ def test_the_pathways_of_every_rung() -> None:
             p: "ccpp" if p in FOUR else "off"
             for p in ld.Ladder.from_yaml(LADDER).rung("met_catchem_ccpp").pathways
         },
+        "cece_met_all": {},
     }
     # the two comparison rungs name the production config's eight processes and run the same four
     for name in ("met_catchem_removal", "met_catchem_ccpp"):
@@ -159,8 +170,8 @@ def test_the_pathways_of_every_rung() -> None:
     assert not met_catchem.runs("extemis")
     # a process the rung does not name is off
     assert not ladder.rung("cece_met").runs("seasalt")
-    assert ladder.rung("cece_met").hosted_pairs == [("anthro", "NO")]
-    assert ladder.rung("cece_met_catchem_realistic").hosted_pairs == [
+    assert ladder.rung("cece_met").hosted_among([]) == [("anthro", "NO")]
+    assert ladder.rung("cece_met_catchem_realistic").hosted_among([]) == [
         ("anthro1", "SO2"),
         ("dust", "sep"),
     ]
@@ -195,6 +206,89 @@ def test_the_driver_table_names_each_list_and_template_once() -> None:
     twin = dict(drivers[1], template=drivers[0]["template"])
     with pytest.raises(pydantic.ValidationError, match="a template more than once"):
         ld.Ladder.model_validate(changed | {"drivers": [drivers[0], twin, drivers[2]]})
+
+
+def test_a_rung_may_name_its_driver() -> None:
+    # two rows for ATM CECE: the unnamed one is the list's, the named one is taken by `driver:`
+    ladder = ld.Ladder.from_yaml(LADDER)
+    first = ladder.driver_for(ladder.rung("cece_met_all"))
+    assert first.name == "atm_cece_first"
+    assert first.template == "ufs.configure.atm_cece_first.IN"
+    assert first.run_sequence == ["CECE", "CECE -> ATM", "ATM phase1", "ATM phase2"]
+    plain = ladder.driver_for(ladder.rung("cece_met"))
+    assert plain.name is None
+    assert plain.run_sequence == ["ATM phase1", "CECE", "ATM phase2"]
+
+
+def test_a_named_driver_is_found_by_its_name_alone() -> None:
+    changed = doc()
+    drivers = changed["drivers"]
+    rungs = changed["rungs"]
+    assert isinstance(drivers, list)
+    assert isinstance(rungs, dict)
+    named = drivers[-1]
+    assert named["name"] == "atm_cece_first"
+    twice = changed | {"drivers": [*drivers, dict(named, template="other.IN")]}
+    with pytest.raises(
+        pydantic.ValidationError, match="drivers name atm_cece_first more than once"
+    ):
+        ld.Ladder.model_validate(twice)
+    unknown = rung_doc(components=["ATM", "CECE"], pathways={}, driver="atm_first")
+    with pytest.raises(
+        pydantic.ValidationError,
+        match=r"rung r: no driver named atm_first \(drivers names atm_cece_first\)",
+    ):
+        ld.Ladder.model_validate(changed | {"rungs": rungs | {"r": unknown}})
+    other_list = rung_doc(driver="atm_cece_first")
+    with pytest.raises(
+        pydantic.ValidationError,
+        match="rung r: driver atm_cece_first is for the components ATM CECE, the rung has ATM CHM CECE",
+    ):
+        ld.Ladder.model_validate(changed | {"rungs": rungs | {"r": other_list}})
+    # a list whose only rows are named has no row for a rung that names none
+    only_named = [
+        d for d in drivers if d is named or d["components"] != ["ATM", "CECE"]
+    ]
+    with pytest.raises(
+        pydantic.ValidationError,
+        match="rung cece_met: no driver template for the component list ATM CECE",
+    ):
+        ld.Ladder.model_validate(changed | {"drivers": only_named})
+
+
+def test_all_hosts_every_export() -> None:
+    ladder = ld.Ladder.from_yaml(LADDER)
+    exported = [("anthro1", "SO2"), ("dust", "sep")]
+    everything = ladder.rung("cece_met_all")
+    assert everything.hosted_imports == "all"
+    assert everything.hosted_among(exported) == exported
+    # a list is the list, whatever is exported (staging and the generator check it against the exports)
+    assert ladder.rung("cece_met").hosted_among(exported) == [("anthro", "NO")]
+    assert ladder.rung("met_catchem").hosted_among(exported) == []
+    with pytest.raises(pydantic.ValidationError, match="hosted_imports"):
+        ld.Rung.model_validate(
+            rung_doc(components=["ATM", "CECE"], pathways={}, hosted_imports="some")
+        )
+    with pytest.raises(pydantic.ValidationError, match="hosted_imports need CECE"):
+        ld.Rung.model_validate(
+            rung_doc(
+                components=["ATM", "CHM"],
+                pathways={"seasalt": "nuopc"},
+                hosted_imports="all",
+            )
+        )
+
+
+def test_fv3_like_is_mets_switch() -> None:
+    # MET treats its coupler fields as UFSATM does; only cece_met_all asks for it without a suite
+    ladder = ld.Ladder.from_yaml(LADDER)
+    assert [name for name, rung in ladder.rungs.items() if rung.fv3_like] == [
+        "cece_met_all"
+    ]
+    with pytest.raises(pydantic.ValidationError, match="fv3_like needs ATM"):
+        ld.Rung.model_validate(
+            rung_doc(components=["CHM", "CECE"], pathways={}, fv3_like=True)
+        )
 
 
 def test_a_ccpp_rung_has_met_as_its_host_and_no_chm() -> None:

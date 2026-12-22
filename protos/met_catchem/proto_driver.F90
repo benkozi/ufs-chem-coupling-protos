@@ -65,7 +65,7 @@ contains
     character(len=64) :: ccpp_suite
     character(len=ESMF_MAXSTR), allocatable :: comp_labels(:), comp_models(:)
     character(len=ESMF_MAXSTR) :: met_label
-    character(len=32) :: grid_source
+    character(len=32) :: grid_source, fv3_like
     character(len=:), allocatable :: mosaic, fix_dir
     character(len=ESMF_MAXSTR) :: msg
     integer :: pet_count, local_pet, per_tile, local_de_count, tile_count, tile_size, t, n_comps, i, run_hours
@@ -231,7 +231,17 @@ contains
       call ESMF_LogWrite("driver: MET hosts the CCPP suite "//trim(ccpp_suite)//", CATChem config "//trim(catchem_config), &
                          ESMF_LOGMSG_INFO)
     end if
-    call proto_met_configure(trim(manifest), trim(data_root), trim(mapping), hosted, trim(ccpp_suite), trim(catchem_config))
+    ! `met_fv3_like: true` makes MET treat its coupler fields as UFSATM does (unconnected exports removed, the
+    ! imports checked at phase1's time). Read as a word, so the accepted spellings are these two.
+    call ESMF_ConfigGetAttribute(config, fv3_like, label="met_fv3_like:", default="false", rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg="config key 'met_fv3_like:'", line=__LINE__, file=__FILE__)) return
+    if (trim(fv3_like) /= "true" .and. trim(fv3_like) /= "false") then
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="driver: met_fv3_like: "//trim(fv3_like)//" is not true or false", &
+                            line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+    call proto_met_configure(trim(manifest), trim(data_root), trim(mapping), hosted, trim(ccpp_suite), trim(catchem_config), &
+                             trim(fv3_like) == "true")
     do i = 1, n_comps
       select case (trim(comp_models(i)))
       case ("catchem")

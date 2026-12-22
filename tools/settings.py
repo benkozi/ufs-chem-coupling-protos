@@ -127,6 +127,10 @@ class Settings(BaseSettings):
         description="Absolute tolerance of check_conservation for records whose expected total is zero (--atol wins).",
         ge=0,
     )
+    conservation_rules_file: Path | None = Field(
+        default=None,
+        description="Default --rules of check_conservation --all: the streams of a set whose stamps open their interval or that have their own tolerance (tools/defaults/conservation_realistic.yaml for the realistic set); None for no rules.",
+    )
     corner_ring_glob: str = Field(
         default="corner_ring_mosaic_pet*.txt",
         description="File pattern of the per-PET corner rings grid_probe writes in its run directory (tests/grid_probe/grid_probe.F90).",

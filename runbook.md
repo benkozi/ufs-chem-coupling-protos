@@ -1844,8 +1844,9 @@ Until this task the five configurations a prototype can run were made five ways:
 | `catchem_cece_control` | `ATM CHM CECE` | the realistic mock `ExtData` | `extemis`, `seasalt`, `dust`, `drydep`, `wetdep`, `settling`, `so4chem`, `carbchem`, all nuopc | CATChem's production science config with every process; the set is checked in (`configs/wm/catchem_cece_control`) and staged unmodified; no hosted import | `wm_configs_catchem_cece_control_in_sync`, `_stale_copy_fails`; label `wm`: `stage_`/`proto_`/`verify_wm_catchem_cece_control`, `exit_wm_`, `stdout_wm_`, `log_wm_` | 335.4 s | 1.35 GB | `gen_configs --rung catchem_cece_control --from-defaults tools/defaults/manifest_realistic.yaml --resolution C96 --out build/wm_configs/catchem_cece_control`; `stage_wm_run --rung catchem_cece_control --set configs/wm/catchem_cece_control --out build/protos/cece_met_catchem/run_wm_catchem_cece_control_np6 --manifest data/C48_realistic/manifest.yaml` |
 | `met_catchem_removal` | `ATM CHM` | analytic meteorology of `data/C48_realistic`; its optics tables; no inventory | `seasalt`, `wetdep`, `settling`, `drydep` nuopc; the rest off | the production science config with four processes through the cap; `met_tracer_totals.yaml` | `gen_configs_met_catchem_removal`, `stage_`/`proto_`/`verify_met_catchem_removal` (two hours); `_day` (`ccpp`) | 286.8 s (two hours: 25.4 s) | 781 MB | section 27 |
 | `met_catchem_ccpp` | `ATM` | the same | the same four, ccpp (`ccpp_suite: met_catchem_ccpp`) | no CHM: MET hosts the CCPP suite; the weather model's ATM-only driver file | `gen_configs_met_catchem_ccpp`, `stage_`/`proto_`/`verify_met_catchem_ccpp`, `log_`, the two totals tests, the two fault cases (two hours); `_day` (`ccpp`) | 805.1 s (two hours: 72.6 s) | 887 MB | section 27 |
+| `cece_met_all` | `ATM CECE` | the realistic mock `ExtData`: 18 gridded categories, 33 variables | none (no CATChem) | CECE before the atmosphere (driver row `atm_cece_first`: `CECE`, `CECE -> ATM`, `ATM phase1`, `ATM phase2`); MET hosts all 33 exports by reference, checks their time at phase1 and removes its unconnected exports, as UFSATM does; conservation of every export at every step | `gen_configs_cece_met_all`, `_cece_valid`, `stage_`/`proto_`/`verify_cece_met_all`, `log_cece_met_all`, `_wrong_count_fails`, `conservation_cece_met_all`, `_tight_tolerance_fails`, the late-provider failure case | 64.2 s | 565 MB | section 28 |
 
-Both tools are run as `uv run python -m tools.<name>` from the repository root. The run itself is `mpirun -np <pets> <build>/protos/met_catchem/esmApp` in the staged directory (`esmApp` reads `./ufs.configure` by default). Times and memory are from the cloud builder's amd64 node on 2026-12-21 (`tools/ci.sh test ci`, `tools/ci.sh test wm`; the last two rows on 2026-12-22): CTest's time of the `proto_` test, and the largest resident memory over the PETs on the driver's end-of-run line.
+Both tools are run as `uv run python -m tools.<name>` from the repository root. The run itself is `mpirun -np <pets> <build>/protos/met_catchem/esmApp` in the staged directory (`esmApp` reads `./ufs.configure` by default). Times and memory are from the cloud builder's amd64 node on 2026-12-21 (`tools/ci.sh test ci`, `tools/ci.sh test wm`; the last three rows on 2026-12-22): CTest's time of the `proto_` test, and the largest resident memory over the PETs on the driver's end-of-run line.
 
 ### The ladder file
 
@@ -1853,8 +1854,9 @@ Both tools are run as `uv run python -m tools.<name>` from the repository root. 
 
 | Key | Meaning |
 | --- | --- |
-| `drivers[]` | one row per component list: `components`, `template` (the name of the driver template the generator writes) and `run_sequence`. A rung whose list has no row is a usage error. Two optional keys, both for the ATM-only row (section 27): `time_loop: false` writes the sequence without the `@<dt>` loop lines, and `component_attributes` adds lines to a component's attribute block (`ATM: [Diagnostic = 0]`) |
+| `drivers[]` | one row per component list: `components`, `template` (the name of the driver template the generator writes) and `run_sequence`. A rung whose list has no row is a usage error. Two optional keys, both for the ATM-only row (section 27): `time_loop: false` writes the sequence without the `@<dt>` loop lines, and `component_attributes` adds lines to a component's attribute block (`ATM: [Diagnostic = 0]`) A row may also carry a `name` (section 28): a named row is taken only by a rung whose `driver:` names it, so a component list can have a second sequence beside its unnamed row; names and templates are unique. |
 | `rungs.<name>.components` | the `EARTH_component_list`, in initialize order |
+| `driver` | the name of the `drivers` row the rung runs on; left out for the unnamed row of its component list. The row's components must be the rung's |
 | `prototype` | the run's name: the summary line, the driver component, the CTest pass expression (`--prototype` of staging overrides) |
 | `category_defaults` | `tools/defaults/gen_configs.yaml` or `gen_configs_realistic.yaml` (`--defaults` of the generator overrides) |
 | `catchem_base_config` | a CATChem science config to patch instead of writing the reduced one (`catchem_cece_control`: the production file) |
@@ -1862,7 +1864,8 @@ Both tools are run as `uv run python -m tools.<name>` from the repository root. 
 | `pathways` | process → `nuopc` (the process runs in CATChem's NUOPC cap), `ccpp` (it runs in the rung's `ccpp_suite`, hosted by MET; with `CHM` in the run this is still refused, issue #32) or `'off'`; it must name exactly the processes of the science config written. Keep `'off'` quoted: YAML 1.1 reads a bare `off` as false, and the model says so |
 | `catchem_diagnostics` | CATChem's NetCDF diagnostics on (`met_catchem`); `--no-catchem-diagnostics` turns them off for the `local` variant |
 | `cece.only`, `cece.nz` | CECE reads only these `<category>/<variable>` pairs, at this level count (`cece_met`: `anthro/NO`, 1) |
-| `hosted_imports` | the CECE exports MET also consumes; staging writes them as `met_hosted_imports::` |
+| `hosted_imports` | the CECE exports MET also consumes, as a list of `<category>/<variable>`, or `all` for every export of the set's `cece.yaml` (section 28; `--cece-omit` of the generator is then refused for a hosted pair as before); staging writes them as `met_hosted_imports::` |
+| `fv3_like` | `true`: MET treats its coupler fields as UFSATM does (section 28): unconnected exports are removed and every import must be at phase1's time. Staging writes `met_fv3_like: true`. A rung with a `ccpp_suite` has it without the key |
 | `checked_in` | the hard copy under `configs/wm/<rung>` (`catchem_cece_control` only: the other rungs run on mock data and are not destined for the weather model) |
 
 Files a rung's set holds, no more and no fewer (`tools/tests/test_wm_configs.py` holds the table):
@@ -1874,6 +1877,7 @@ Files a rung's set holds, no more and no fewer (`tools/tests/test_wm_configs.py`
 | the three `ATM CHM CECE` rungs | `cece.yaml`, `CATChem_new_config.yml`, `CATChem_emission.yml`, `CATChem_field_mapping.yml`, `fd_extemis.yaml`, `ufs.configure.atmaero_cece.IN` |
 | `met_catchem_removal` | `CATChem_new_config.yml` (the production file patched, no `emission_filename`), `CATChem_field_mapping.yml`, `ufs.configure.atmaero.IN` |
 | `met_catchem_ccpp` | `CATChem_new_config.yml` (the same patch), `ufs.configure.atm.IN` |
+| `cece_met_all` | `cece.yaml`, `fd_extemis.yaml`, `ufs.configure.atm_cece_first.IN` (the `ATM CECE` template with CECE first and its own `CECE -> ATM` line) |
 
 The generator writes a set into a scratch directory beside `--out` and moves the files in once every check has passed, so a generation that fails leaves the directory as it was. When CECE's validator rejects the emitted `cece.yaml`, that file is kept beside the set as `cece.yaml.rejected` (the error names it); the next generation that passes removes it.
 
@@ -1891,14 +1895,14 @@ The three templates carry the weather model's atparse placeholders and `Verbosit
 | `--regdecomp NX NY` | `regdecomp_per_tile:` in the prototype's block (product = N / 6; default `1 x N/6`) |
 | `--grid-source mosaic\|analytic` | `analytic` is the file-free debug grid of the `local` variant |
 | `--hours N` | run N hours of the manifest's clock (`run_hours:`; section 27). Refused above the clock's length |
-| `--fault component_order\|phase_order\|unknown_suite\|run_hours` | a failure case: CECE listed before ATM, `ATM phase2` before `ATM phase1`, a `ccpp_suite:` no build holds (the rung's with `_unknown` appended), or `run_hours:` one hour above the manifest's clock. Not combinable with `--verify` |
+| `--fault component_order\|phase_order\|unknown_suite\|run_hours\|late_provider` | a failure case: CECE listed before ATM, `ATM phase2` before `ATM phase1`, a `ccpp_suite:` no build holds (the rung's with `_unknown` appended), `run_hours:` one hour above the manifest's clock, or `ATM phase1` moved ahead of the `CECE` that feeds it (a rung whose sequence starts with `CECE`; section 28). Not combinable with `--verify` |
 | `--extdata DIR` | another target for the `ExtData` link (default: `ExtData` beside the manifest). The run reads through the link, so the daily files are looked for under `DIR` and MET's hosted files are named under it |
 | `--prototype`, `--data-root`, `--ladder`, `--log-level` | the run's name (default: the rung's), the directory the manifest's paths are relative to, another ladder, the log level |
 | `--verify` | compare the directory with the set instead of staging: the YAML files byte for byte, `ufs.configure` starting with the filled template, `fd.yaml` equal to the base dictionary with the set's fragment, each link to its target |
 
 The directory holds the rung's YAML files copied unmodified, `CATChem_species.yml` when the rung has a science config (`CHM`, or a process on the `ccpp` pathway), `fd.yaml` (the base dictionary plus `fd_extemis.yaml` when the set has one), one link per first path component of the data paths the set names (`inventories` or `ExtData`, to the directory of that name beside the manifest). The data paths are the streams of `cece.yaml` and, in the file-path run (`gen_configs --catchem-source-files`), the `source_file` of each category of the science config's `extemis`, and the optics tables of the science config's `mie:` section when `processes.settling` is on with `gocart.simple_scheme` (CATChem does not initialize without them, so staging stops with `optics table <path> does not exist` when one is missing); a set that names no file gets no link, and `ufs.configure`: the filled template, a delimiter line, then the keys only the prototype driver reads (`prototype:`, `manifest:`, `data_root:`, `field_dictionary:`, `grid_source:`, `regdecomp_per_tile:` when given, `catchem_field_mapping_file:` when the set has no mapping, `met_hosted_imports::` when the rung hosts imports, `ccpp_suite:` when the rung names one, and `run_hours:` with `--hours`).
 
-**The hosted imports and the `CECE -> ATM` connector.** The templates have the weather model's run sequence, which has no `CECE -> ATM`: the weather model's ATM consumes nothing from CECE. MET does, for the conservation checks, so the driver adds the line. With rows in `met_hosted_imports::` and a CECE component, `proto_driver.F90` inserts `<CECE label> -> <ATM label>` before `<ATM label> phase2` in the run sequence it ingests and logs `driver: run sequence line "CECE -> ATM" added before "ATM phase2" (1 hosted import(s))`; a sequence that already has the line is left alone, and one without `ATM phase2` fails by name. `log_cece_met` and the two three-component log checks require the line. `catchem_cece_control` hosts nothing, so its sequence runs as written.
+**The hosted imports and the `CECE -> ATM` connector.** The templates have the weather model's run sequence, which has no `CECE -> ATM`: the weather model's ATM consumes nothing from CECE. MET does, for the conservation checks, so the driver adds the line. With rows in `met_hosted_imports::` and a CECE component, `proto_driver.F90` inserts `<CECE label> -> <ATM label>` before `<ATM label> phase2` in the run sequence it ingests and logs `driver: run sequence line "CECE -> ATM" added before "ATM phase2" (1 hosted import(s))`; a sequence that already has the line is left alone, and one without `ATM phase2` fails by name. `log_cece_met` and the two three-component log checks require the line. `catchem_cece_control` hosts nothing, so its sequence runs as written. A sequence that has the line already (the `atm_cece_first` row) is left as it is, and the driver logs `driver: run sequence already has "CECE -> ATM"`.
 
 ### Usage errors (exit 2)
 
@@ -2319,5 +2323,161 @@ What the numbers say about the CCPP pathway as it is at `0eb52fe0`:
 - `tools/ci.sh test ccpp` under that label. The day-long pair was measured in the cloud run before the split; since then the driver gained the `run_hours:` key and the tests their `_day` names.
 - An Intel build, the `c96`, `wm`, `profile` and `local` labels, Gaea C7.
 - Settling and wet deposition are called but not exercised (above). Dust, the chemistry group and the emission scheme are steps 5 to 7.
-- `NUOPC_IsAtTime` on MET's imports: this rung has none. It comes with CECE's exports in step 4.
+- `NUOPC_IsAtTime` on MET's imports: this rung has none. It came with CECE's exports in step 4 (section 28).
+- Nothing was pushed.
+
+## 28. CATChem through CCPP, step 4: CECE before the atmosphere, every export hosted (issue #30, 2026-12-22)
+
+Rung `cece_met_all` is the import side of the CCPP host on its own. CECE runs before the atmosphere, MET hosts all 33 exports of the realistic set by reference, and MET treats its coupler fields as UFSATM does. No CATChem is in the run: step 7 adds the CCPP emission scheme that reads these fields.
+
+| | |
+| --- | --- |
+| Rung | `cece_met_all`: `ATM CECE`, `driver: atm_cece_first`, `category_defaults: tools/defaults/gen_configs_realistic.yaml`, `pathways: {}`, `hosted_imports: all`, `fv3_like: true` |
+| Driver row | `atm_cece_first`, the second row for `ATM CECE`: template `ufs.configure.atm_cece_first.IN`, run sequence `CECE`, `CECE -> ATM`, `ATM phase1`, `ATM phase2` |
+| Data | `data/C48_realistic`: 18 gridded categories, 33 exports, each 127 levels deep |
+| Checks | `protos/cece_met_catchem_ccpp/CMakeLists.txt` (the directory of the second CCPP prototype; step 7 adds its runs) |
+| Unchanged | `protos/cece_met` and the `cece_met` rung and its driver row |
+
+### Generate, stage, run, check
+
+```bash
+uv run python -m tools.gen_configs --rung cece_met_all --manifest data/C48_realistic/manifest.yaml --out build/gen/cece_met_all_C48
+```
+
+```bash
+uv run python -m tools.stage_wm_run --rung cece_met_all --set build/gen/cece_met_all_C48 --out build/run_all --manifest data/C48_realistic/manifest.yaml --pets 6
+```
+
+```bash
+uv run python -m tools.check_conservation --expected data/C48_realistic/inventories/totals.yaml --run-dir build/run_all --all --streams build/gen/cece_met_all_C48/cece.yaml --rules tools/defaults/conservation_realistic.yaml --rtol 4e-5
+```
+
+The run is `mpirun -np 6 <build>/protos/met_catchem/esmApp` in the staged directory. Its `ufs.configure` ends with `met_fv3_like: true` and 33 rows of `met_hosted_imports::`, in the manifest's order.
+
+### A second driver row for one component list
+
+`ATM CECE` already had a row: the weather model's order, `ATM phase1`, `CECE`, `ATM phase2`, which rung `cece_met` runs. A host whose phase1 reads the emissions needs them before phase1. So a `drivers` row may carry a `name`, and a rung takes a named row with `driver:`. A component list keeps at most one row without a name, which its other rungs take as before. The new row's sequence has its own `CECE -> ATM` line; the driver adds that line only to a sequence without one (section 24) and here logs `driver: run sequence already has "CECE -> ATM"`.
+
+### `hosted_imports: all`
+
+The key takes a list of `<category>/<variable>` or the word `all`. With `all`, staging hosts every manifest variable the set's `cece.yaml` exports, in the manifest's order, and the generator treats every exported pair as hosted (so a `--cece-omit` of one is refused, as for a listed pair).
+
+### MET as UFSATM treats its coupler fields
+
+`fv3_like: true` (staged as `met_fv3_like: true`; a rung with a `ccpp_suite` has it without the key) changes two things in MET.
+
+**Unconnected exports leave the state.** MET realizes an export only when a component takes it (`NUOPC_IsConnected`), as the FV3 cap's `realizeConnectedCplFields` does. In this run nothing takes MET's meteorology, so 42 of 43 exports are removed. The tracer field stays, as in section 27; it has no consumer here, so it is the one `ShareStatusField=not shared` line of the run.
+
+**The imports are checked at phase1's time.** The phases, clocks and ownership the check rests on:
+
+| | |
+| --- | --- |
+| Run phases | `phase1` and `phase2`, entered through `NUOPC_CompSetEntryPoint` with `phaseLabelList`; the default phase runs both |
+| Specialization | `label_CheckImport` for the default phase and for `phase1` is MET's `CheckImport`; for `phase2` it is a no-op. UFSATM does the same (`ufsatm_cap.F90` at `88bf5f9`: `ufsatm_checkimport` for the default phase and `phase1`, `NUOPC_NoOp` for `phase2`) |
+| What it checks | `NUOPC_IsAtTime(importState, currTime, count=, fieldList=)` (NUOPC reference 3.9.16): every import field carries the model clock's current time, the time phase1 starts at. NUOPC's own default for `label_CheckImport` is that same rule (reference 7.3.4); MET's version names the first field that fails |
+| Why the imports are at that time | CECE's cap stamps its exports at the step's start (`extern/CECE/src/driver/nuopc/cece_cap.F90`, `NUOPC_SetTimestamp(exportState, g_step_start_time)`), and the connector carries the stamp. With `CECE`, `CECE -> ATM` ahead of `ATM phase1`, the imports are this step's |
+| Ownership | CECE allocates the 33 fields; MET's are references to them (`TransferOfferGeomObject="cannot provide"`, `SharePolicyField="share"`), so there is one set |
+| When it is off | Without `fv3_like` the check is a no-op, as before: beside CATChem's cap MET hosts CATChem's exports, which are stamped at the step's end and not marked updated at initialization |
+
+One line per PET records the first passing check: `MET: imports checked at phase1's time, 33 at 2021-03-22T06:00:00`.
+
+The failure case is staged with `--fault late_provider`, which moves `ATM phase1` ahead of `CECE`. The run stops in its first step with `MET: import extemis_anthro1_BC is not at phase1's time 2021-03-22T06:00:00 (0 import(s) are): the provider must run before `ATM phase1` and stamp its exports at the step start`.
+
+### Conservation over every export: `check_conservation --all`
+
+Until now the checker compared one variable where a coupling step coincides with an inventory record. That reaches 19 of the 33 exports on one stamp each (the daily ones, at 2021-03-23T00Z) and the 14 monthly ones not at all: none of their records falls inside the day.
+
+`--all` compares every variable of every stream of `--streams` (the set's `cece.yaml`) at every record of MET's totals: 33 fields x 120 steps. The expected total at a step is the inventory records' totals blended the way CECE blends the fields, which `RecordAxis` in `tools/check_conservation.py` restates from `extern/CECE/src/driver/cece_time_indexing.cpp` (`decode_axis`, `find_bracket_impl`):
+
+| Input | Rule |
+| --- | --- |
+| `tintalgo` (from `cece.yaml`) | `linear`: the two records whose valid times bracket the step, weighted by time. `nearest`: the record whose interval holds the step; a tie goes to the later record |
+| `taxmode` (from `cece.yaml`) | `cycle`: the step is read in the files' year and the last record wraps to the first. `extend`: the end record is held. `limit`: a step outside the records is a usage error |
+| `time_label` (from `--rules`) | `center` (default): a record is valid at its stamp. `start`: the stamp opens its interval (the calendar month for first-of-month stamps, else up to the next stamp) and the record is valid at the interval's middle |
+
+The realistic files carry no time bounds, as the real ones do not, so CECE's `time_label: auto` decides what a stamp means from the stamps. The rules file says the same thing explicitly, and `test_the_realistic_rules_follow_the_realistic_manifest` holds it to the manifest: first-of-month stamps (`fengsha`) and midnight daily stamps (`anthro1`, `anthro2`, `ship`, `bio`) open their interval.
+
+A one-level inventory against a 127-level export is compared at level 1, and the levels above must be exactly zero. A three-dimensional one (`gmi`) is compared on every level. A total that is not a number fails the field; the one-field mode had passed NaN silently (NaN compares false with every tolerance) and now fails it too.
+
+`tools/defaults/conservation_realistic.yaml` (`--rules`) holds, per stream, `time_label`, the stream's own `rtol` with its `reason`, and `fill_cells`: variables whose files are NaN where their category is masked. The area sum of such a field is not a number, so it is not compared, and the check fails if it turns out to be one.
+
+Measured on the cloud builder (2026-12-22), the largest error over the 120 steps:
+
+| Streams | Mapping | Largest relative error | Tolerance |
+| --- | --- | --- | --- |
+| the 9 aviation streams (monthly, linear, cycled from 2010) | `consd` | 1.827e-05 to 2.081e-05 | `--rtol 4e-5` |
+| `anthro1`, `anthro2`, `ship` (daily, nearest) | `consd` | 1.164e-05 to 1.513e-05 | `--rtol 4e-5` |
+| `fire`, `bio` (daily, linear) | `consd` | 1.482e-05 to 1.514e-05 | `--rtol 4e-5` |
+| `gmi` (`oh`, `h2o2`, `no3`; 127 levels) | `consd` | 7.140e-04, 1.789e-03, 7.231e-03 | 1.5e-2 |
+| `dms` | `consd` | 3.001e-03 | 6e-3 |
+| `fengsha` (`PC`) | `nn` | 5.199e-04 | 1.1e-3 |
+| `dust` (`sep`, `uthres`) | `nn` | 1.791e-03, 1.849e-04 | 4e-3 |
+| `dust` (`clayfrac`, `sandfrac`) | `nn` | not compared: NaN over the ocean, as in the real file | |
+
+Two things this table shows:
+
+- **The time rule is right for all 18 streams.** With a wrong `time_label` the error is of the order of the difference between two records: `fengsha` read as centred is 8% off.
+- **`gmi` and `dms` conserve 50 to 350 times worse than the other conservative streams.** They are the two streams on pole-centred grids (144 x 91 and 360 x 181, coarsened by the mock's grid factor of 10) read without cell bounds (`geometry_reconstruction: rectilinear_midpoint`). For `gmi` the error is the same on all 127 levels of a variable and differs between variables, so it is horizontal. Whether CECE's reconstructed polar cells or the generator's clipped polar half cells account for it is not established; the tolerances are the measured values doubled, and the reason is in the rules file.
+
+### Memory
+
+The 33 exports are each 127 levels deep: 33 x 127 x 2304 columns x 8 bytes = 77.2 MB per PET. There is one set of them. CECE allocates it and MET holds references (33 `ShareStatusField=shared` lines), so hosting every export adds no copy in MET.
+
+Thirty of the 33 are surface fields carried 127 levels deep, level 1 with zeros above: 30 x 126 x 2304 x 8 bytes = 69.7 MB per PET of zeros. Only `gmi`'s three variables use the depth. A thin (one-level) CECE export for surface fields is the follow-up that removes it.
+
+A PET holds 276 MB after initialization and 565 MB when the day ends (the peak is the same figure). What the other 289 MB of the day's growth is was not looked into; CECE's readers are the candidate. For comparison, `cece_met` (one export, one level, analytic inventories) ends at 154 MB and `cece_met_catchem_realistic` (the same 33 exports with CATChem consuming them) at 828 MB. The registered ceiling is 700,000 KB at the end.
+
+### Tests
+
+| Test | Label | What it holds |
+| --- | --- | --- |
+| `gen_configs_cece_met_all`, `gen_configs_cece_met_all_cece_valid` | `ci` | the set from `data/C48_realistic/manifest.yaml`; CECE's validator on its `cece.yaml` |
+| `stage_`/`proto_`/`verify_cece_met_all` | `ci` | the run for the day: `completed 120 steps` |
+| `log_cece_met_all` | `ci` | the sequence's own connector line and none added; 33 distinct `MET: hosted import ... ShareStatusField=shared` and none not shared; on each of 6 PETs the removed exports with 1 kept and the import check with 33 at 2021-03-22T06:00:00; both phases entered at that time; resident memory per PET at the end under 700,000 KB plus the build's headroom; no `ERROR` |
+| `log_cece_met_all_wrong_count_fails` | `ci` | failure case of the count rule on the same logs: `count 32` is refused with `33 distinct matches, expected 32` |
+| `conservation_cece_met_all` | `ci` | `--all` at `PROTOS_CECE_MET_ALL_RTOL` (4e-5): `33 fields of 18 streams, 3960 records, 2 not compared (fill cells), all within tolerance` |
+| `conservation_cece_met_all_tight_tolerance_fails` | `ci` | failure case on the same files: `--rtol 1e-9` names the 24 fields of the 13 streams without their own tolerance |
+| `stage_`/`proto_cece_met_all_late_provider_fails`, `log_cece_met_all_late_provider` | `ci` | failure case of the time check (above) |
+
+pytest (`tools/tests`): named drivers and `driver:`, `hosted_imports: all`, `fv3_like`, the template, staging of the rung and of the fault, `RecordAxis`, `--all` with its rules, usage errors and fill cells.
+
+### Usage errors and failures added
+
+| Where | Message |
+| --- | --- |
+| ladder | `drivers lists the components ATM CECE more than once without a name; name all but one row and let a rung pick it with \`driver:\`` |
+| ladder | `drivers name atm_cece_first more than once` |
+| ladder | `rung r: no driver named atm_first (drivers names atm_cece_first)` |
+| ladder | `rung r: driver atm_cece_first is for the components ATM CECE, the rung has ATM CHM CECE` |
+| ladder | `fv3_like needs ATM in components [...] (it is MET's switch)` |
+| staging | `fault late_provider needs a run sequence that starts with CECE, not [...]` |
+| driver | `driver: met_fv3_like: <word> is not true or false` |
+| MET | `MET: import <name> is not at phase1's time <time> (<n> import(s) are): the provider must run before \`ATM phase1\` and stamp its exports at the step start` |
+| `check_conservation --all` | `<cece.yaml>: no stream <name> (it has ...)`; `<totals> has no <category>/<variable>: every variable of every stream is checked`; `the rules name the streams ..., which <cece.yaml> does not have`; `the rules list <category>/<variable> under fill_cells, which is not a variable of the stream`; `<category>/<variable>: <n> expected levels but <m> actual levels`; `<time> is outside the records (...) of a stream with taxmode limit`; a rule with `rtol` and no `reason` |
+| `check_conservation --all` (exit 1) | `<category>/<variable>: level <k> is not zero at <time>`; `<category>/<variable>: the total is not a number at <time> level <k>`; `<category>/<variable>: the rules list it under fill_cells, but its total is a number at <time>` |
+
+### Measured (2026-12-22)
+
+Cloud builder amd64 node unless noted; 6 PETs, C48, 127 levels, 720 s steps.
+
+| Check | Result |
+| --- | --- |
+| `tools/ci.sh test ci` | **118 of 119 in 612.7 s** (12 min 59 s with the image build): the 107 of section 27 and 12 new. The one failure was the new `conservation_cece_met_all_tight_tolerance_fails`, whose expected count I had written as 23; the run names 24 fields (33 less the 9 of the streams with their own tolerance) |
+| `tools/ci.sh test ci -R cece_met_all`, after correcting that count | **13 of 13 in 111.5 s** (2 min 19 s with the image build). The whole label was not rerun after this one-line change |
+| `proto_cece_met_all` | 64.2 s for the day (64.2 to 65.1 s over four runs) |
+| `conservation_cece_met_all` | `33 fields of 18 streams, 3960 records, 2 not compared (fill cells), all within tolerance`; 18 s, most of it reading the two YAML files |
+| imports at phase1 | 33 of 33 at 2021-03-22T06:00:00 on each of 6 PETs |
+| exports MET removed | 42 of 43 on each PET |
+| `proto_cece_met_all_late_provider_fails` | stops in the first step, 1.1 s |
+| resident memory per PET | 276 MB after initialization, 565 MB at the end, peak 565 MB (561,896 to 565,172 KB over four runs); virtual 2.18 GB |
+| `uv run pytest tools/tests --cov` (this Mac) | 449 passed, 100% |
+| `pre-commit run --all-files` and on the untracked files (this Mac) | clean |
+| local image (GCC 13, Rosetta): configure, build, `ctest -R "gen_configs_cece_met_all\|stage_cece_met_all\|ccpp_suites_in_sync\|esmapp"` | 7 of 7 |
+| cloud builder time used by this step | four runs, 19 minutes |
+
+### Not run
+
+- An Intel build, the `c96`, `wm`, `profile`, `ccpp` and `local` labels, Gaea C7.
+- The run itself in the local image: the realistic inventories are NetCDF, which Rosetta cannot read through the image's HDF5. Generation, staging and the build were run there.
+- The cause of the `gmi` and `dms` errors (above).
 - Nothing was pushed.

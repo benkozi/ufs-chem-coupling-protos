@@ -743,6 +743,53 @@ def test_the_realistic_rung_links_extdata_and_needs_its_daily_files(
     assert "daily file" in caplog.text
 
 
+def test_the_all_exports_rung_hosts_every_export_with_cece_first(
+    realistic_data: Path, tmp_path: Path
+) -> None:
+    inputs = {"manifest": realistic_data, "root": tmp_path, "out": tmp_path / "run"}
+    rung = "cece_met_all"
+    assert sw.main(rung_argv(inputs, rung)) == 0
+    run = inputs["out"]
+    text = (run / "ufs.configure").read_text()
+    # the named driver's sequence, with its own connector line
+    assert "    CECE\n    CECE -> ATM\n    ATM phase1\n    ATM phase2\n" in text
+    assert "EARTH_component_list: ATM CECE\n" in text
+    # every export of the set's cece.yaml is hosted, in the manifest's order
+    rows = hosted_table(run)
+    assert len(rows) == 33
+    assert rows[0].split()[:3] == [
+        "extemis_so2_aviation_lto_so2_aviation",
+        "so2_aviation_lto",
+        "so2_aviation",
+    ]
+    assert rows[-1].split()[:3] == ["extemis_dust_uthres", "dust", "uthres"]
+    assert len({row.split()[0] for row in rows}) == 33
+    # MET treats the coupler as UFSATM does
+    assert prototype_keys(run)["met_fv3_like"] == "true"
+    assert sw.main(rung_argv(inputs, rung, "--verify")) == 0
+    # the other rungs do not ask for it
+    assert sw.main(rung_argv(inputs, "cece_met_catchem_realistic")) == 0
+    assert "met_fv3_like" not in prototype_keys(run)
+
+
+def test_the_late_provider_fault_runs_cece_after_phase1(
+    realistic_data: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # the time check's failure case: CECE's exports reach ATM after phase1 has looked at them
+    inputs = {"manifest": realistic_data, "root": tmp_path, "out": tmp_path / "run"}
+    assert sw.main(rung_argv(inputs, "cece_met_all", "--fault", "late_provider")) == 0
+    text = (inputs["out"] / "ufs.configure").read_text()
+    assert "    ATM phase1\n    CECE\n    CECE -> ATM\n    ATM phase2\n" in text
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        args = rung_argv(
+            inputs, "cece_met_catchem_realistic", "--fault", "late_provider"
+        )
+        assert sw.main(args) == 2
+    assert (
+        "fault late_provider needs a run sequence that starts with CECE" in caplog.text
+    )
+
+
 def file_fed_ladder(root: Path) -> Path:
     """The ladder with met_catchem running extemis: without CECE that is CATChem's own readers (the file path)."""
     doc = yaml.safe_load((REPO_ROOT / "tools/defaults/ladder.yaml").read_text())

@@ -79,6 +79,7 @@ class Fault(StrEnum):
     PHASE_ORDER = "phase_order"
     UNKNOWN_SUITE = "unknown_suite"
     RUN_HOURS = "run_hours"
+    LATE_PROVIDER = "late_provider"
 
 
 class StageRequest(Strict):
@@ -151,6 +152,12 @@ class StageRequest(Strict):
             if self.hours is not None:
                 raise ValueError(
                     f"fault {self.fault} sets the run length; it does not take --hours"
+                )
+        elif self.fault is Fault.LATE_PROVIDER:
+            if self.driver.run_sequence[0] != "CECE":
+                raise ValueError(
+                    f"fault {self.fault} needs a run sequence that starts with CECE, not "
+                    f"{self.driver.run_sequence}"
                 )
         elif self.fault is not None and needs[self.fault] not in self.rung.components:
             raise ValueError(
@@ -327,19 +334,31 @@ def with_fault(text: str, request: StageRequest) -> str:
             lines.index(f"    ATM {phase}\n") for phase in ("phase1", "phase2")
         )
         lines[first], lines[second] = lines[second], lines[first]
+    elif request.fault is Fault.LATE_PROVIDER:
+        # phase1 checks its imports' time: run before their provider, it finds the previous step's.
+        lines.insert(
+            lines.index("    CECE\n"), lines.pop(lines.index("    ATM phase1\n"))
+        )
     return "".join(lines)
 
 
 def hosted_rows(request: StageRequest) -> list[dc.HostedImportRow]:
     """The met_hosted_imports:: rows of the rung's hosted imports: each a manifest variable the set's CECE exports."""
-    pairs = request.rung.hosted_pairs
-    if not pairs:
+    if not request.rung.hosted_imports:
         return []
     manifest = read_manifest(request)
     exports = {
         field.standard_name
         for field in cece_config(request).nuopc.export_fields.values()
     }
+    # `hosted_imports: all` is every manifest variable the set's CECE exports, in the manifest's order
+    exported = [
+        (name, variable)
+        for name, category in manifest.categories.items()
+        for variable in category.variables
+        if cy.standard_name(name, variable) in exports
+    ]
+    pairs = request.rung.hosted_among(exported)
     rows: list[dc.HostedImportRow] = []
     for name, variable in pairs:
         category = manifest.categories.get(name)
@@ -460,11 +479,14 @@ def prototype_block(request: StageRequest) -> str:
         # (the unknown_suite fault names one that no build holds)
         unknown = "_unknown" if request.fault is Fault.UNKNOWN_SUITE else ""
         keys.append(("ccpp_suite", request.rung.ccpp_suite + unknown))
+    if request.rung.fv3_like:
+        # MET removes its unconnected exports and checks the hosted imports' time at phase1, as UFSATM does.
+        keys.append(("met_fv3_like", "true"))
     block = DELIMITER + "".join(f"{key}: {value}\n" for key, value in keys)
     rows = hosted_rows(request)
     if rows:
-        # The driver adds the `CECE -> ATM` connector that feeds these; the template has the weather model's
-        # sequence.
+        # The driver adds the `CECE -> ATM` connector that feeds these when the sequence has none (the
+        # templates with the weather model's sequence); a sequence that runs CECE first has its own.
         block += (
             "met_hosted_imports::\n"
             + "".join(f"  {row.render()}\n" for row in rows)
@@ -667,7 +689,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="stage a failure case: component_order lists CECE before ATM, phase_order swaps ATM's two run "
         "phases, unknown_suite names a CCPP suite no build holds, run_hours asks for an hour more than the "
-        "manifest's clock; such a directory is not the set and is not verified",
+        "manifest's clock, late_provider runs ATM phase1 before the CECE that feeds it; such a directory is not "
+        "the set and is not verified",
     )
     parser.add_argument(
         "--prototype",

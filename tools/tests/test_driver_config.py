@@ -81,6 +81,19 @@ def test_a_template_has_a_block_per_component_and_the_drivers_sequence() -> None
     assert "CECE -> ATM" not in three
 
 
+def test_the_cece_first_template_carries_its_own_connector() -> None:
+    # CECE before the atmosphere, so a host's phase1 reads this step's emissions (issue #30, step 4); the
+    # connector line is the sequence's, where the other CECE templates leave it to the driver
+    text = dc.render_wm_driver(drivers()["ufs.configure.atm_cece_first.IN"])
+    assert "EARTH_component_list: ATM CECE\n" in text
+    assert text.endswith(
+        "runSeq::\n  @@[coupling_interval_sec]\n    CECE\n    CECE -> ATM\n    ATM phase1\n    ATM phase2\n  @\n::\n"
+    )
+    # the two ATM CECE templates differ in their sequence alone
+    plain = dc.render_wm_driver(drivers()["ufs.configure.atm_cece.IN"])
+    assert text.partition("runSeq::")[0] == plain.partition("runSeq::")[0]
+
+
 def test_the_fragment_is_the_emission_entries(
     manifest: mf.Manifest, tmp_path: Path
 ) -> None:

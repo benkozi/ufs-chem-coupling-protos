@@ -49,6 +49,8 @@ RUNG_FILES = {
     ),
     # MET is the CCPP host: the science config, no field mapping, the weather model's ATM-only template
     "met_catchem_ccpp": ("CATChem_new_config.yml", "ufs.configure.atm.IN"),
+    # CECE first, every export hosted by MET, no CATChem
+    "cece_met_all": ("cece.yaml", "fd_extemis.yaml", "ufs.configure.atm_cece_first.IN"),
 }
 RUNG_MANIFEST_DEFAULTS = {
     "met_catchem": ANALYTIC_MANIFEST_DEFAULTS,
@@ -59,6 +61,7 @@ RUNG_MANIFEST_DEFAULTS = {
     # the realistic data set has the optics tables the production config's settling reads
     "met_catchem_removal": MANIFEST_DEFAULTS,
     "met_catchem_ccpp": MANIFEST_DEFAULTS,
+    "cece_met_all": MANIFEST_DEFAULTS,
 }
 EIGHT = (
     "extemis",
@@ -81,6 +84,7 @@ RUNG_PATHWAYS = {
     # the same four processes through the cap and through CCPP: the two science configs are the same file
     "met_catchem_removal": FOUR,
     "met_catchem_ccpp": FOUR,
+    "cece_met_all": {},
 }
 
 

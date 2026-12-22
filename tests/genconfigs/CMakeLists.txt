@@ -125,6 +125,18 @@ if(EXISTS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest_realistic.yaml)
     )
   endforeach()
 
+  # Issue #30, step 4: CECE before the atmosphere, every export of the realistic set hosted by MET.
+  protos_rung_set(
+    NAME gen_configs_cece_met_all
+    RUNG cece_met_all
+    RESOLUTION C48_realistic
+    OUT cece_met_all_C48
+    FIXTURE genconfigs_cece_met_all
+    DATA_FIXTURE mockdata_realistic
+    LABELS ci
+    TIMEOUT 300
+  )
+
   set(GEN_DIR_REALISTIC ${PROJECT_BINARY_DIR}/gen/C48_realistic)
   protos_rung_set(
     NAME gen_configs_realistic

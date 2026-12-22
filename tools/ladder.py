@@ -12,8 +12,10 @@ keys and describes every field.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from enum import StrEnum, unique
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -51,6 +53,12 @@ def split_pair(pair: str) -> tuple[str, str]:
 class DriverSpec(Strict):
     """The driver template of one component list."""
 
+    name: str | None = Field(
+        default=None,
+        description="The row's name, which a rung's `driver:` selects. A component list has at most one row "
+        "without a name, the one its rungs take by default.",
+        min_length=1,
+    )
     components: list[str] = Field(
         description="EARTH_component_list in order (ATM, CHM, CECE): the initialize order; ATM precedes CECE.",
         min_length=1,
@@ -159,6 +167,10 @@ class Rung(Strict):
         description="EARTH_component_list of the run; the ladder's `drivers` table must have this list.",
         min_length=1,
     )
+    driver: str | None = Field(
+        default=None,
+        description="Name of the `drivers` row the rung runs on; null for the unnamed row of its component list.",
+    )
     prototype: str = Field(
         description="The run's name: `prototype:` of the staged driver config (esmApp's summary line, the ESMF "
         "log prefix) and the science config's simulation name.",
@@ -193,11 +205,18 @@ class Rung(Strict):
         default=None,
         description="A selection of the manifest for cece.yaml; null for every variable on the manifest's levels.",
     )
-    hosted_imports: list[str] = Field(
+    hosted_imports: list[str] | Literal["all"] = Field(
         default_factory=list,
-        description="CECE exports MET also consumes, as <category>/<variable>: staging writes them as "
-        "met_hosted_imports:: and the driver adds the `CECE -> ATM` connector; the conservation checks read "
-        "MET's totals of them.",
+        description="CECE exports MET also consumes, as <category>/<variable>, or `all` for every export of "
+        "the set's cece.yaml: staging writes them as met_hosted_imports:: and the driver adds the "
+        "`CECE -> ATM` connector when the run sequence has none; the conservation checks read MET's totals "
+        "of them.",
+    )
+    fv3_like: bool = Field(
+        default=False,
+        description="MET treats its coupler fields as UFSATM does: unconnected exports are removed and the "
+        "hosted imports must be at phase1's time, so their provider runs before `ATM phase1`. Staging writes "
+        "it as met_fv3_like:. A rung with a ccpp_suite has it without asking.",
     )
     checked_in: Path | None = Field(
         default=None,
@@ -219,8 +238,8 @@ class Rung(Strict):
 
     @field_validator("hosted_imports")
     @classmethod
-    def _pairs(cls, hosted: list[str]) -> list[str]:
-        for pair in hosted:
+    def _pairs(cls, hosted: list[str] | str) -> list[str] | str:
+        for pair in [] if isinstance(hosted, str) else hosted:
             if not PAIR.fullmatch(pair):
                 raise ValueError(
                     f"hosted import {pair!r} is not a <category>/<variable> pair"
@@ -268,6 +287,10 @@ class Rung(Strict):
                 "catchem_diagnostics switches the reduced science config's output: it needs CHM in components "
                 f"{self.components} and no catchem_base_config (a base config keeps its own)"
             )
+        if self.fv3_like and "ATM" not in self.components:
+            raise ValueError(
+                f"fv3_like needs ATM in components {self.components} (it is MET's switch)"
+            )
         if "CECE" not in self.components:
             if self.hosted_imports:
                 raise ValueError(
@@ -304,8 +327,12 @@ class Rung(Strict):
         """Whether the rung's set holds CATChem's science config: with the cap, or with a process through CCPP."""
         return "CHM" in self.components or bool(self.ccpp_processes)
 
-    @property
-    def hosted_pairs(self) -> list[tuple[str, str]]:
+    def hosted_among(
+        self, exported: Sequence[tuple[str, str]]
+    ) -> list[tuple[str, str]]:
+        """The hosted imports as (category, variable): the rung's list, or with `all` every exported pair."""
+        if isinstance(self.hosted_imports, str):
+            return list(exported)
         return [split_pair(pair) for pair in self.hosted_imports]
 
 
@@ -317,17 +344,34 @@ class Ladder(Strict):
 
     @model_validator(mode="after")
     def _every_rung_has_a_driver(self) -> Ladder:
-        lists = [d.components for d in self.drivers]
+        lists = [d.components for d in self.drivers if d.name is None]
         for components in lists:
             if lists.count(components) > 1:
                 raise ValueError(
-                    f"drivers lists the components {' '.join(components)} more than once"
+                    f"drivers lists the components {' '.join(components)} more than once without a name; "
+                    "name all but one row and let a rung pick it with `driver:`"
                 )
+        named = {d.name: d for d in self.drivers if d.name is not None}
+        for driver_name in named:
+            if [d.name for d in self.drivers].count(driver_name) > 1:
+                raise ValueError(f"drivers name {driver_name} more than once")
         templates = [d.template for d in self.drivers]
         if len(set(templates)) != len(templates):
             raise ValueError(f"drivers name a template more than once: {templates}")
         for name, rung in self.rungs.items():
-            if rung.components not in lists:
+            if rung.driver is not None:
+                row = named.get(rung.driver)
+                if row is None:
+                    raise ValueError(
+                        f"rung {name}: no driver named {rung.driver} (drivers names "
+                        f"{', '.join(named) or 'none'})"
+                    )
+                if row.components != rung.components:
+                    raise ValueError(
+                        f"rung {name}: driver {rung.driver} is for the components {' '.join(row.components)}, "
+                        f"the rung has {' '.join(rung.components)}"
+                    )
+            elif rung.components not in lists:
                 raise ValueError(
                     f"rung {name}: no driver template for the component list {' '.join(rung.components)} "
                     f"(drivers has {'; '.join(' '.join(c) for c in lists)})"
@@ -355,8 +399,18 @@ class Ladder(Strict):
         return self.rungs[name]
 
     def driver_for(self, rung: Rung) -> DriverSpec:
-        """The driver template of the rung's component list (the model's validator guarantees there is one)."""
-        return next(d for d in self.drivers if d.components == rung.components)
+        """The rung's driver row: the one it names, else the unnamed row of its component list (the model's
+        validator guarantees there is one)."""
+        return next(
+            d
+            for d in self.drivers
+            if (d.name == rung.driver and d.name is not None)
+            or (
+                rung.driver is None
+                and d.name is None
+                and d.components == rung.components
+            )
+        )
 
 
 def set_files(rung: Rung, driver: DriverSpec) -> list[str]:

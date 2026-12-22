@@ -63,6 +63,7 @@ module proto_met
   character(len=ESMF_MAXPATHLEN), save :: cfg_mapping = ''
   character(len=ESMF_MAXPATHLEN), save :: cfg_catchem_config = ''
   character(len=64), save :: cfg_ccpp_suite = ''   !< empty: MET hosts no CCPP suite
+  logical, save :: cfg_fv3_like = .false.
   type(hosted_spec), allocatable, save :: cfg_hosted(:)
 
   type field_spec
@@ -104,6 +105,10 @@ module proto_met
     real(rk), allocatable :: u(:, :, :), v(:, :, :), cldf(:, :, :), q(:, :, :)
     ! CCPP host
     logical :: ccpp = .false.   !< MET hosts the suite cfg_ccpp_suite
+    !> MET treats its coupler fields as UFSATM does: unconnected exports removed (realizeConnectedCplFields),
+    !! imports checked at phase1's time (ufsatm_checkimport). The CCPP host always does.
+    logical :: fv3 = .false.
+    logical :: imports_checked = .false.   !< the first passing check has been logged
     type(ccpp_fields), pointer :: h => null()   !< a pointer, so a recipe may fill one of its arrays while it reads s
     ! tracer totals: tr_tot(1, record, tracer of tr_spec), one stamp per record; tr_slot is the tracer's
     ! slot in the tracer field and tr_kg the factor that turns its units into kg/kg
@@ -122,10 +127,13 @@ contains
 
   !> Called by the driver before NUOPC_DriverAddComp, like cc_nuopc_set_config_file for the cap. `hosted`
   !! lists the imports MET hosts for another component's exports (may be empty). A non-empty `ccpp_suite` makes
-  !! MET the CCPP host of that suite, with CATChem configured by `catchem_config`.
-  subroutine proto_met_configure(manifest, data_root, mapping_file, hosted, ccpp_suite, catchem_config)
+  !! MET the CCPP host of that suite, with CATChem configured by `catchem_config`. `fv3_like` makes MET treat
+  !! its coupler fields as UFSATM does; the CCPP host does so without being asked.
+  subroutine proto_met_configure(manifest, data_root, mapping_file, hosted, ccpp_suite, catchem_config, fv3_like)
     character(len=*), intent(in) :: manifest, data_root, mapping_file, ccpp_suite, catchem_config
     type(hosted_spec), intent(in) :: hosted(:)
+    logical, intent(in) :: fv3_like
+    cfg_fv3_like = fv3_like
     cfg_manifest = manifest
     cfg_data_root = data_root
     cfg_mapping = mapping_file
@@ -161,9 +169,15 @@ contains
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     call NUOPC_CompSpecialize(model, specLabel=label_Advance, specPhaseLabel=PHASE2, specRoutine=AdvancePhase2, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
-    ! CATChem stamps its exports at step end and never marks them Updated at initialization; MET only
-    ! hosts them (and copies the tracers back), so the default import timestamp check does not apply.
+    ! The import time check (label_CheckImport, NUOPC_refdoc 7.3.4) is MET's own for the default phase and
+    ! phase1, and a no-op for phase2, as in the FV3 cap. MET's check is on only when it is FV3-like: beside
+    ! CATChem's cap it is not, because CATChem stamps its exports at step end and never marks them Updated
+    ! at initialization, and MET only hosts them (and copies the tracers back).
     call NUOPC_CompSpecialize(model, specLabel=label_CheckImport, specRoutine=CheckImport, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    call NUOPC_CompSpecialize(model, specLabel=label_CheckImport, specPhaseLabel=PHASE1, specRoutine=CheckImport, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    call NUOPC_CompSpecialize(model, specLabel=label_CheckImport, specPhaseLabel=PHASE2, specRoutine=CheckImportNoOp, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     ! phase1 only; phase2 keeps the generic stamp (the step end), as the FV3 cap does.
     call NUOPC_CompSpecialize(model, specLabel=label_TimestampExport, specPhaseLabel=PHASE1, specRoutine=TimestampExportPhase1, rc=rc)
@@ -203,6 +217,7 @@ contains
     call manifest_read(trim(cfg_manifest), s%m, rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg="MET: manifest "//trim(cfg_manifest), line=__LINE__, file=__FILE__)) return
     s%ccpp = len_trim(cfg_ccpp_suite) > 0
+    s%fv3 = cfg_fv3_like .or. s%ccpp
     s%nz = s%m%n_levels
     s%nsoil = s%m%n_soil_layers
     s%ntr = size(s%m%tracers)
@@ -345,12 +360,12 @@ contains
     allocate (s%pmid(s%nx, s%ny, s%nz), s%temp(s%nx, s%ny, s%nz), s%phim(s%nx, s%ny, s%nz), &
               s%u(s%nx, s%ny, s%nz), s%v(s%nx, s%ny, s%nz), s%cldf(s%nx, s%ny, s%nz), s%q(s%nx, s%ny, s%nz))
 
-    ! As the CCPP host MET reads its own arrays, so an export is realized only for a component that takes it
-    ! (NUOPC_IsConnected, NUOPC_refdoc 3.9.18), as the FV3 cap does; the others leave the state. The tracer
-    ! field stays: it is MET's tracer array.
+    ! Like the FV3 cap, MET then realizes an export only for a component that takes it (NUOPC_IsConnected,
+    ! NUOPC_refdoc 3.9.18); the others leave the state. As the CCPP host it reads its own arrays instead. The
+    ! tracer field stays: it is MET's tracer array, and CECE takes the grid from it.
     n_exports = 0
     do i = 1, size(s%exports)
-      if (s%ccpp .and. trim(s%exports(i)%name) /= TRACER_FIELD) then
+      if (s%fv3 .and. trim(s%exports(i)%name) /= TRACER_FIELD) then
         connected = NUOPC_IsConnected(exportState, fieldName=trim(s%exports(i)%name), rc=rc)
         if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
         if (.not. connected) then
@@ -366,8 +381,8 @@ contains
       if (ESMF_LogFoundError(rcToCheck=rc, msg="MET: realize export "//trim(s%exports(n_exports)%name), line=__LINE__, file=__FILE__)) return
     end do
     if (n_exports < size(s%exports)) then
-      call ESMF_LogWrite("MET: CCPP host, removed "//itoa(size(s%exports) - n_exports)//" unconnected exports and kept "// &
-                         itoa(n_exports), ESMF_LOGMSG_INFO)
+      call ESMF_LogWrite("MET: "//trim(merge("CCPP host    ", "FV3-like host", s%ccpp))//", removed "// &
+                         itoa(size(s%exports) - n_exports)//" unconnected exports and kept "//itoa(n_exports), ESMF_LOGMSG_INFO)
       s%exports = s%exports(:n_exports)
     end if
     ! CATChem's exports are hosted only when CATChem runs: an unconnected one (no CATCHEM in the component
@@ -556,12 +571,58 @@ contains
 
   ! --- run ---------------------------------------------------------------------------------------------------
 
+  !> The default phase and phase1. FV3-like, MET requires every import to carry the time the phase starts at
+  !! (NUOPC_IsAtTime on the import state, NUOPC_refdoc 3.9.16), as ufsatm_checkimport does: the provider ran
+  !! before `ATM phase1` in this step and stamped its exports at the step start. Otherwise there is no check.
   subroutine CheckImport(model, rc)
+    type(ESMF_GridComp) :: model
+    integer, intent(out) :: rc
+    type(met_state), pointer :: s
+    type(ESMF_Clock) :: clock
+    type(ESMF_State) :: importState
+    type(ESMF_Time) :: now
+    type(ESMF_Field), allocatable :: late(:)
+    character(len=ESMF_MAXSTR) :: name
+    character(len=STAMP_LEN) :: stamp
+    logical :: at_time
+    integer :: n_at
+    rc = ESMF_SUCCESS
+    s => state_of(model, rc); if (rc /= ESMF_SUCCESS) return
+    if (.not. s%fv3) return
+    call NUOPC_ModelGet(model, modelClock=clock, importState=importState, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    call ESMF_ClockGet(clock, currTime=now, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    call ESMF_TimeGet(now, timeString=stamp, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    at_time = NUOPC_IsAtTime(importState, now, count=n_at, fieldList=late, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    if (.not. at_time) then
+      name = "?"
+      if (allocated(late)) then
+        if (size(late) > 0) then
+          call ESMF_FieldGet(late(1), name=name, rc=rc)
+          if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+        end if
+      end if
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: import "//trim(name)//" is not at phase1's time "//trim(stamp)// &
+                            " ("//itoa(n_at)//" import(s) are): the provider must run before `ATM phase1` and stamp its "// &
+                            "exports at the step start", line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+    if (.not. s%imports_checked) then
+      call ESMF_LogWrite("MET: imports checked at phase1's time, "//itoa(n_at)//" at "//trim(stamp), ESMF_LOGMSG_INFO)
+      s%imports_checked = .true.
+    end if
+  end subroutine CheckImport
+
+  !> phase2: no check, as in the FV3 cap (NUOPC_NoOp there).
+  subroutine CheckImportNoOp(model, rc)
     type(ESMF_GridComp) :: model
     integer, intent(out) :: rc
     associate (unused => model); end associate
     rc = ESMF_SUCCESS
-  end subroutine CheckImport
+  end subroutine CheckImportNoOp
 
   !> The default run phase, a `runSeq::` line `ATM` without a phase label: phase1 then phase2 in one call, as
   !! the FV3 cap's ModelAdvance runs its two phases. The generic run phase stamps the exports at the step end

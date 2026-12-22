@@ -72,6 +72,7 @@ add_subdirectory(protos/ccpp)
 add_subdirectory(protos/met_catchem)
 add_subdirectory(protos/cece_met)
 add_subdirectory(protos/cece_met_catchem)
+add_subdirectory(protos/cece_met_catchem_ccpp)
 
 # The hard copy of the configuration set a weather-model test stages (issue #16): generated into the build tree
 # on every build, compared with configs/wm/catchem_cece_control/ by a ci test, refreshed by an explicit target.

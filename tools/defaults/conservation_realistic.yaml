@@ -1,0 +1,33 @@
+# The streams of the realistic set whose conservation check (tools/check_conservation.py --all --rules) differs
+# from the default: what their stamps mean and their own tolerance, with its reason. Every other stream is a
+# conservative read whose stamps are its records' centres, judged by the command's --rtol.
+#
+# time_label: the realistic files carry no time bounds, as the real ones do not, so CECE's `time_label: auto`
+# decides from the stamps. First-of-month stamps (fengsha) and midnight daily stamps (CEDS: anthro1, anthro2,
+# ship; MEGAN: bio) open their interval; QFED's noon stamps (fire) and the mid-month ones are centres.
+# rtol: measured on the cloud builder, 2026-12-22 (runbook section 28), about doubled.
+streams:
+  gmi:
+    rtol: 1.5e-2
+    reason: pole-centred source grid without cell bounds; measured 7.2e-3, the same on all 127 levels; not attributed
+  dms:
+    rtol: 6.0e-3
+    reason: pole-centred source grid without cell bounds; measured 3.0e-3; not attributed
+  fengsha:
+    time_label: start
+    rtol: 1.1e-3
+    reason: nearest-neighbour mapping is not conservative; measured 5.2e-4
+  anthro1:
+    time_label: start
+  anthro2:
+    time_label: start
+  ship:
+    time_label: start
+  bio:
+    time_label: start
+  dust:
+    rtol: 4.0e-3
+    reason: nearest-neighbour mapping is not conservative; measured 1.8e-3 (sep)
+    fill_cells:
+      - clayfrac
+      - sandfrac

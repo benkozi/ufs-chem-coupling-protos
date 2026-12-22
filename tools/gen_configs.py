@@ -142,7 +142,9 @@ def omitted_pairs(
     """
     known = manifest_pairs(manifest)
     omit = set(outside_selection(manifest, rung))
-    for pair in rung.hosted_pairs:
+    # `hosted_imports: all` is everything the rung's selection exports
+    hosted = rung.hosted_among([pair for pair in known if pair not in omit])
+    for pair in hosted:
         if pair not in known:
             raise UsageError(
                 f"hosted import {'/'.join(pair)} is not a variable of the manifest"
@@ -157,7 +159,7 @@ def omitted_pairs(
             raise UsageError(
                 f"--cece-omit {request}: not a <category>/<variable> of the manifest"
             )
-        if pair in rung.hosted_pairs:
+        if pair in hosted:
             raise UsageError(
                 f"--cece-omit {request}: MET hosts this import, it cannot be left unconnected"
             )
