@@ -35,6 +35,7 @@
 !! shared). After every step MET sums field x cell area per level over all PETs and PET 0 rewrites
 !! met_import_totals.yaml in the task-2 Totals layout; the stamp is the provider's export timestamp.
 module proto_met
+  use, intrinsic :: iso_c_binding, only: c_loc, c_f_pointer
   use ESMF
   use NUOPC
   use NUOPC_Model, only: modelSS => SetServices, label_Advertise, label_RealizeProvided, label_DataInitialize, &
@@ -44,7 +45,8 @@ module proto_met
   use proto_manifest
   use proto_met_analytic
   use proto_totals
-  use proto_ccpp_host, only: ccpp_host_init, ccpp_host_step, ccpp_host_final, ccpp_host_mass_ratio_factor
+  use proto_ccpp_host, only: ccpp_host_init, ccpp_host_step, ccpp_host_final, ccpp_host_mass_ratio_factor, &
+                             ccpp_host_add_emission_field, ccpp_host_emission_field_count
   implicit none
   private
 
@@ -78,8 +80,8 @@ module proto_met
   type ccpp_fields
     real(rk), allocatable :: zero2(:, :), zero3(:, :, :), smc(:, :, :)
     real(rk), allocatable :: lat_rad(:, :), lon_rad(:, :), lon_deg(:, :), land(:, :), ocean(:, :), ice(:, :), snow(:, :), ustar(:, :), &
-                             zorl(:, :), pbl(:, :), lai(:, :), wet(:, :), sw(:, :), hflux(:, :), u10(:, :), v10(:, :)
-    integer, allocatable :: vtype(:, :)
+                             zorl(:, :), pbl(:, :), lai(:, :), wet(:, :), sw(:, :), hflux(:, :), u10(:, :), v10(:, :), gvf(:, :)
+    integer, allocatable :: vtype(:, :), lwi(:, :)
   end type ccpp_fields
 
   type met_state
@@ -540,7 +542,14 @@ contains
                               " is not reference-shared (ShareStatusField="//trim(share_field)//")", line=__LINE__, file=__FILE__, rcToReturn=rc)
         return
       end if
+      ! The CCPP host's emission list: the same storage, by the field's standard name (the name CATChem's
+      ! emission configuration looks for). Once, here; nothing is done for it in a step.
+      if (s%ccpp) then
+        call ccpp_list_add(s, field, rank, trim(s%hosted(i)%standard_name), rc); if (rc /= ESMF_SUCCESS) return
+      end if
     end do
+    if (s%ccpp) call ESMF_LogWrite("MET: CCPP emission list holds "//itoa(ccpp_host_emission_field_count())// &
+                                   " fields, each the provider's storage (filled once; no copy in a step)", ESMF_LOGMSG_INFO)
     if (size(s%hosted) > 0) then
       call ESMF_ClockGet(clock, runTimeStepCount=n_steps, rc=rc)
       if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
@@ -959,6 +968,8 @@ contains
   !!   - the sea ice fraction is the cap's `ice_fraction_in_atm` (a fraction of the cell);
   !!   - the downwelling shortwave is the cap's `inst_net_sw_flx` (the analytic meteorology has one shortwave);
   !!   - longitudes are wrapped into [-180, 180), as the cap wraps the grid's;
+  !!   - the sea-land-ice mask (dust, sulfate chemistry) is 1 where that land fraction is above zero, 2 where
+  !!     the rest has sea ice, 0 otherwise;
   !!   - the land fraction and the leaf area index are exactly zero where the cap's mask says water (land
   !!     fraction below the manifest's threshold). The analytic fraction is a sum of exponentials and never
   !!     reaches zero, and the dry deposition scheme reads any land fraction or leaf area above zero as land
@@ -966,7 +977,7 @@ contains
   subroutine ccpp_start(s, step_seconds, rc)
     use proto_ccpp_data, only: prsl, prsi, tgrs, sphum, phii, cldf, pfi_lsan, pfl_lsan, pgr, hpbl, rain_cpl, rainc_cpl, &
                                xlat, xlon, xlat_d, xlon_d, landfrac, lakefrac, oceanfrac, fice, sncovr, sncovr_lnd, tsfc, &
-                               ustar, zorl, dswsfc, ushfsfci, u10m, v10m, xlaixy, wet1, smc, vtype
+                               ustar, zorl, dswsfc, ushfsfci, u10m, v10m, xlaixy, vfrac, wet1, smc, vtype, islmsk
     type(met_state), pointer, intent(in) :: s
     real(rk), intent(in) :: step_seconds
     integer, intent(out) :: rc
@@ -981,6 +992,7 @@ contains
               s%h%lon_rad(s%nx, s%ny), s%h%lon_deg(s%nx, s%ny), s%h%land(s%nx, s%ny), s%h%ocean(s%nx, s%ny), s%h%ice(s%nx, s%ny), s%h%snow(s%nx, s%ny), &
               s%h%ustar(s%nx, s%ny), s%h%zorl(s%nx, s%ny), s%h%pbl(s%nx, s%ny), s%h%lai(s%nx, s%ny), s%h%wet(s%nx, s%ny), &
               s%h%sw(s%nx, s%ny), s%h%hflux(s%nx, s%ny), s%h%u10(s%nx, s%ny), s%h%v10(s%nx, s%ny), s%h%vtype(s%nx, s%ny), &
+              s%h%lwi(s%nx, s%ny), s%h%gvf(s%nx, s%ny), &
               veg(s%nx, s%ny))
     s%h%zero2 = 0.0_rk
     s%h%zero3 = 0.0_rk
@@ -997,10 +1009,14 @@ contains
     call fill_2d(s, 'leaf_area_index', s%h%lai, rc); if (rc /= ESMF_SUCCESS) return
     s%h%land = merge(s%land, 0.0_rk, s%land >= s%m%land_threshold)
     s%h%lai = merge(s%h%lai, 0.0_rk, s%land >= s%m%land_threshold)
+    call fill_2d(s, 'inst_vegetation_area_frac', s%h%gvf, rc); if (rc /= ESMF_SUCCESS) return
     call fill_2d(s, 'inst_surface_soil_wetness', s%h%wet, rc); if (rc /= ESMF_SUCCESS) return
     call fill_3d(s, 'inst_soil_moisture_content', s%h%smc, rc); if (rc /= ESMF_SUCCESS) return
     call fill_2d(s, 'vegetation_type', veg, rc); if (rc /= ESMF_SUCCESS) return
     s%h%vtype = nint(veg)
+    ! The mask of the GFS physics (islmsk): land where the land fraction is kept, sea ice where the rest of
+    ! the cell has any, sea otherwise.
+    s%h%lwi = merge(1, merge(2, 0, s%h%ice > 0.0_rk), s%h%land > 0.0_rk)
     call ccpp_fill(s, rc); if (rc /= ESMF_SUCCESS) return
 
     prsl(1:n, 1:s%nz) => s%pmid
@@ -1033,9 +1049,11 @@ contains
     u10m(1:n) => s%h%u10
     v10m(1:n) => s%h%v10
     xlaixy(1:n) => s%h%lai
+    vfrac(1:n) => s%h%gvf
     wet1(1:n) => s%h%wet
     smc(1:n, 1:s%nsoil) => s%h%smc
     vtype(1:n) => s%h%vtype
+    islmsk(1:n) => s%h%lwi
 
     allocate (names(s%ntr), units(s%ntr))
     do j = 1, s%ntr
@@ -1051,6 +1069,48 @@ contains
     call ESMF_LogWrite("MET: CCPP host started on "//itoa(n)//" columns x "//itoa(s%nz)//" layers, config "// &
                        trim(cfg_catchem_config)//": "//trim(report), ESMF_LOGMSG_INFO)
   end subroutine ccpp_start
+
+  !> Give the CCPP host one hosted import for its emission list: the field's own storage as (column, level),
+  !! columns in the order of the meteorology (i fastest). The DE-local block has to be the whole array and
+  !! contiguous, which a reference-shared field on MET's grid is.
+  subroutine ccpp_list_add(s, field, rank, name, rc)
+    type(met_state), intent(in) :: s
+    type(ESMF_Field), intent(inout) :: field
+    integer, intent(in) :: rank
+    character(len=*), intent(in) :: name
+    integer, intent(out) :: rc
+    real(rk), pointer :: p2(:, :), p3(:, :, :), cols(:, :)
+    character(len=512) :: failure
+    integer :: n, levels
+    logical :: whole
+    rc = ESMF_SUCCESS
+    n = s%nx * s%ny
+    nullify (p2, p3, cols)
+    if (rank == 2) then
+      call ESMF_FieldGet(field, farrayPtr=p2, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+      levels = 1
+      whole = size(p2, 1) == s%nx .and. size(p2, 2) == s%ny .and. is_contiguous(p2)
+      if (whole) call c_f_pointer(c_loc(p2(lbound(p2, 1), lbound(p2, 2))), cols, [n, levels])
+    else
+      call ESMF_FieldGet(field, farrayPtr=p3, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+      levels = size(p3, 3)
+      whole = size(p3, 1) == s%nx .and. size(p3, 2) == s%ny .and. is_contiguous(p3)
+      if (whole) call c_f_pointer(c_loc(p3(lbound(p3, 1), lbound(p3, 2), lbound(p3, 3))), cols, [n, levels])
+    end if
+    if (.not. whole) then
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: hosted import "//trim(name)//" is not one contiguous block of "// &
+                            itoa(s%nx)//" x "//itoa(s%ny)//" cells, so the CCPP host cannot read it in place", &
+                            line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+    call ccpp_host_add_emission_field(name, cols, failure)
+    if (len_trim(failure) > 0) then
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: CCPP host: "//trim(failure), line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+  end subroutine ccpp_list_add
 
   !> The host fields that follow the sun or the wind, from the step's meteorology.
   subroutine ccpp_fill(s, rc)

@@ -47,7 +47,7 @@ endfunction()
 #   NAME <run> RUNG <rung> SET <set directory> RESOLUTION <data directory> RUN_DIR <directory> PETS <n>
 #   PASS <regex the run's output must hold> FIXTURES <fixtures staging needs>... LABELS <label>... TIMEOUT <seconds>
 #   [RANKS <n>] [REGDECOMP <nx> <ny>] [GRID_SOURCE analytic] [HOURS <n>]
-#   [FAULT component_order|phase_order|unknown_suite|run_hours]
+#   [FAULT component_order|phase_order|unknown_suite|run_hours|late_provider|unhosted_import]
 #   [FAIL <regex>|NONE] [TEE <file>] [EXIT_STATUS <file>]
 # )
 # Registers stage_<run> (tools/stage_wm_run.py; sets up the fixture <run>_staged), proto_<run> (esmApp on the

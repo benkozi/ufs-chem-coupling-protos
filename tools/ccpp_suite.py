@@ -34,6 +34,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 CHEMISTRY = ("so4chem", "carbchem", "gaschem", "photolysis")
 LIFECYCLE_SCHEME = "catchem_ccpp"
 TENDENCY_SCHEME = "catchem_apply_tendency"
+# A process whose scheme is not catchem_<process>_driver: the external emissions (drivers/ccpp/catchem_emis_driver).
+SCHEME_NAMES = {"extemis": "catchem_emis_driver"}
 SUITE_GLOB = "suite_*.xml"
 
 
@@ -81,7 +83,7 @@ def _subcycle(processes: Sequence[str]) -> list[str]:
     lines = ['    <subcycle loop="1">']
     for process in processes:
         lines += [
-            f"      <scheme>catchem_{process}_driver</scheme>",
+            f"      <scheme>{SCHEME_NAMES.get(process, f'catchem_{process}_driver')}</scheme>",
             f"      <scheme>{TENDENCY_SCHEME}</scheme>",
         ]
     return [*lines, "    </subcycle>"]

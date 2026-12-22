@@ -29,6 +29,12 @@
   units = count
   dimensions = ()
   type = integer
+[ nlev_rad ]
+  standard_name = adjusted_vertical_layer_dimension_for_radiation
+  long_name = layers of the radiation's fields (the model's layers here)
+  units = count
+  dimensions = ()
+  type = integer
 [ catchem_context_id ]
   standard_name = catchem_context_id
   long_name = handle of this PET's CATChem context
@@ -153,7 +159,7 @@
   standard_name = instantaneous_3d_cloud_fraction
   long_name = cloud fraction
   units = frac
-  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  dimensions = (horizontal_dimension,adjusted_vertical_layer_dimension_for_radiation)
   type = real | kind = kind_phys
 [ pfi_lsan ]
   standard_name = ice_flux_due_to_large_scale_precipitation
@@ -299,6 +305,12 @@
   units = none
   dimensions = (horizontal_dimension)
   type = real | kind = kind_phys
+[ vfrac ]
+  standard_name = vegetation_area_fraction
+  long_name = areal fractional cover of green vegetation
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
 [ wet1 ]
   standard_name = normalized_soil_wetness
   long_name = wetness of the top soil layer
@@ -317,3 +329,15 @@
   units = index
   dimensions = (horizontal_dimension)
   type = integer
+[ islmsk ]
+  standard_name = sea_land_ice_mask
+  long_name = sea (0), land (1) or sea ice (2)
+  units = flag
+  dimensions = (horizontal_dimension)
+  type = integer
+[ catchem_emis_fields ]
+  standard_name = catchem_emission_field_list
+  long_name = the host's emission fields, by name, each where its provider keeps it
+  units = none
+  dimensions = ()
+  type = catchem_emis_list_t

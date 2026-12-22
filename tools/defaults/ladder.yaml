@@ -198,3 +198,43 @@ rungs:
     pathways: {}
     hosted_imports: all
     fv3_like: true
+  # 9. CATChem through CCPP fed by CECE, no CHM (issue 30, step 7): the counterpart of cece_met_catchem on the
+  # analytic inventories. MET hosts every export and gives the CCPP schemes one list of them (name, level
+  # count, the provider's storage); CATChem's emission scheme reads the list, first in the suite, so sea salt
+  # sees the step's emissions as it does under the cap. The tracer totals are compared with cece_met_catchem's.
+  cece_met_catchem_ccpp:
+    components:
+      - ATM
+      - CECE
+    driver: atm_cece_first
+    prototype: cece_met_catchem_ccpp
+    ccpp_suite: cece_met_catchem_ccpp
+    category_defaults: tools/defaults/gen_configs.yaml
+    pathways:
+      extemis: ccpp
+      seasalt: ccpp
+    hosted_imports: all
+  # 10. The same for CATChem's production science config with every process, on the realistic inventories: the
+  # no-CHM counterpart of catchem_cece_control, checked in under configs/wm/ and held in sync by
+  # wm_configs_catchem_ccpp_cece_control_in_sync. The scheme order is the emissions, then step 3's order with
+  # dust after sea salt; the two chemistry processes go to the suite's second group.
+  catchem_ccpp_cece_control:
+    components:
+      - ATM
+      - CECE
+    driver: atm_cece_first
+    prototype: wm_catchem_ccpp_cece_control
+    ccpp_suite: catchem_ccpp_cece_control
+    category_defaults: tools/defaults/gen_configs_realistic.yaml
+    catchem_base_config: extern/CATChem/tests/Configs/Default/CATChem_new_config.yml
+    pathways:
+      extemis: ccpp
+      seasalt: ccpp
+      dust: ccpp
+      wetdep: ccpp
+      settling: ccpp
+      drydep: ccpp
+      so4chem: ccpp
+      carbchem: ccpp
+    hosted_imports: all
+    checked_in: configs/wm/catchem_ccpp_cece_control

@@ -80,6 +80,7 @@ class Fault(StrEnum):
     UNKNOWN_SUITE = "unknown_suite"
     RUN_HOURS = "run_hours"
     LATE_PROVIDER = "late_provider"
+    UNHOSTED_IMPORT = "unhosted_import"
 
 
 class StageRequest(Strict):
@@ -158,6 +159,12 @@ class StageRequest(Strict):
                 raise ValueError(
                     f"fault {self.fault} needs a run sequence that starts with CECE, not "
                     f"{self.driver.run_sequence}"
+                )
+        elif self.fault is Fault.UNHOSTED_IMPORT:
+            if self.rung.pathways.get("extemis") is not ld.Pathway.CCPP:
+                raise ValueError(
+                    f"fault {self.fault} needs a rung with extemis on the ccpp pathway (the emission scheme's "
+                    "list is MET's hosted imports)"
                 )
         elif self.fault is not None and needs[self.fault] not in self.rung.components:
             raise ValueError(
@@ -380,6 +387,10 @@ def hosted_rows(request: StageRequest) -> list[dc.HostedImportRow]:
                 file=staged_path(request, category.file),
             )
         )
+    if request.fault is Fault.UNHOSTED_IMPORT:
+        # The emission list's failure case: MET does not host the first export, so the list the CCPP emission
+        # scheme is given lacks a field its configuration applies.
+        return rows[1:]
     return rows
 
 

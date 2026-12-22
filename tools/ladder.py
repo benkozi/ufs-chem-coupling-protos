@@ -287,6 +287,19 @@ class Rung(Strict):
                 "catchem_diagnostics switches the reduced science config's output: it needs CHM in components "
                 f"{self.components} and no catchem_base_config (a base config keeps its own)"
             )
+        if self.pathways.get("extemis") is Pathway.CCPP:
+            # The emission scheme reads the host's list, which MET fills from its hosted imports, and stops by
+            # name at a configured field the list lacks.
+            if "CECE" not in self.components:
+                raise ValueError(
+                    f"extemis on the ccpp pathway needs CECE in components {self.components} (the emission "
+                    "scheme reads CECE's exports from the host's list)"
+                )
+            if self.hosted_imports != "all":
+                raise ValueError(
+                    "extemis on the ccpp pathway needs hosted_imports: all (the emission scheme reads every "
+                    "configured field from the host's list, which MET fills from its hosted imports)"
+                )
         if self.fv3_like and "ATM" not in self.components:
             raise ValueError(
                 f"fv3_like needs ATM in components {self.components} (it is MET's switch)"

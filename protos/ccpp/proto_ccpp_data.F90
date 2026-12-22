@@ -1,5 +1,5 @@
 !> The host's side of the CCPP interface: every variable CATChem's schemes take from the host, by the
-!! standard names of proto_ccpp_data.meta (48 variables and the four dimensions). capgen reads the metadata,
+!! standard names of proto_ccpp_data.meta (51 variables and the five dimensions). capgen reads the metadata,
 !! and the generated caps `use` this module and pass these variables to the schemes; nothing here is
 !! computed. The names follow the GFS physics (UFSATM's host) where it has one.
 !!
@@ -10,6 +10,7 @@ module proto_ccpp_data
 
   use, intrinsic :: iso_c_binding, only: c_int, c_int64_t
   use ccpp_kinds, only: kind_phys
+  use catchem_emis_list, only: catchem_emis_list_t
 
   implicit none
 
@@ -22,6 +23,7 @@ module proto_ccpp_data
   integer :: nlev = 0  !< model layers
   integer :: nlevi = 0  !< layer interfaces (nlev + 1)
   integer :: nsoil = 0  !< soil layers
+  integer :: nlev_rad = 0  !< layers of the radiation's fields (the cloud fraction); the model's here, as in the GFS without an extra top layer
 
   ! CATChem's context, the coupling interval and its clock (set by the host each step).
   integer(c_int) :: catchem_context_id = 0_c_int  !< handle of this PET's CATChem context
@@ -71,8 +73,15 @@ module proto_ccpp_data
   real(kind_phys), pointer :: u10m(:) => null()  !< zonal wind at 10 m
   real(kind_phys), pointer :: v10m(:) => null()  !< meridional wind at 10 m
   real(kind_phys), pointer :: xlaixy(:) => null()  !< leaf area index
+  real(kind_phys), pointer :: vfrac(:) => null()  !< green vegetation fraction
   real(kind_phys), pointer :: wet1(:) => null()  !< wetness of the top soil layer
   real(kind_phys), pointer :: smc(:, :) => null()  !< soil moisture
   integer, pointer :: vtype(:) => null()  !< vegetation class
+  integer, pointer :: islmsk(:) => null()  !< sea (0), land (1) or sea ice (2), as the GFS physics' islmsk
+
+  ! The emission fields another component provides (CECE's exports, hosted by MET): one list, each entry a
+  ! name, a level count and a pointer to the provider's storage. Filled once at initialization; empty in a
+  ! run without hosted imports.
+  type(catchem_emis_list_t), target :: catchem_emis_fields  !< the host's emission fields, by name
 
 end module proto_ccpp_data

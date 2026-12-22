@@ -82,3 +82,9 @@ protos_wm_config_set(
   MANIFEST_DEFAULTS tools/defaults/manifest_realistic.yaml
   RESOLUTION C96
 )
+# Its counterpart without CHM (issue #30, step 7): CATChem through CCPP, the emissions from MET's hosted imports.
+protos_wm_config_set(
+  RUNG catchem_ccpp_cece_control
+  MANIFEST_DEFAULTS tools/defaults/manifest_realistic.yaml
+  RESOLUTION C96
+)

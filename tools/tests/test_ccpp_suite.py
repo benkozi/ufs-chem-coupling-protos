@@ -70,6 +70,26 @@ def test_chemistry_goes_to_the_second_group_in_the_rungs_order() -> None:
     assert text.count("<scheme>catchem_apply_tendency</scheme>") == 3
 
 
+def test_the_emissions_scheme_has_its_own_name_and_keeps_the_rungs_place() -> None:
+    # CATChem's emission scheme is catchem_emis_driver (drivers/ccpp), not catchem_extemis_driver; like every
+    # process scheme it stages a tendency, so catchem_apply_tendency follows it
+    suite = cs.Suite(name="s", rungs=["a"], processes=["extemis", "seasalt"])
+    text = suite.render()
+    assert "catchem_extemis_driver" not in text
+    schemes = [
+        line.strip().removeprefix("<scheme>").removesuffix("</scheme>")
+        for line in text.splitlines()
+        if "<scheme>" in line
+    ]
+    assert schemes == [
+        "catchem_ccpp",
+        "catchem_emis_driver",
+        "catchem_apply_tendency",
+        "catchem_seasalt_driver",
+        "catchem_apply_tendency",
+    ]
+
+
 def test_a_suite_needs_a_process_and_a_plain_name() -> None:
     with pytest.raises(ValueError, match="at least 1 item"):
         cs.Suite(name="s", rungs=["a"], processes=[])
@@ -79,8 +99,27 @@ def test_a_suite_needs_a_process_and_a_plain_name() -> None:
 
 def test_the_ladders_suites() -> None:
     suites = cs.ladder_suites(ld.Ladder.from_yaml(LADDER))
-    assert [s.name for s in suites] == ["met_catchem_ccpp"]
+    assert [s.name for s in suites] == [
+        "met_catchem_ccpp",
+        "cece_met_catchem_ccpp",
+        "catchem_ccpp_cece_control",
+    ]
     assert suites[0].processes == ["seasalt", "wetdep", "settling", "drydep"]
+    # the emissions first (issue 30, step 7): the processes then see the step's emissions, as under the cap
+    assert suites[1].processes == ["extemis", "seasalt"]
+    assert suites[2].processes == [
+        "extemis",
+        "seasalt",
+        "dust",
+        "wetdep",
+        "settling",
+        "drydep",
+        "so4chem",
+        "carbchem",
+    ]
+    second = suites[2].render().split('<group name="catchem2">')[1]
+    assert "catchem_so4chem_driver" in second
+    assert "catchem_carbchem_driver" in second
 
 
 def test_the_checked_in_suites_are_the_ladders() -> None:
@@ -109,7 +148,11 @@ def test_write_then_check(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> N
     assert "suite_old.xml is the suite of no rung" in caplog.text
     # writing takes the stale file away and restores the edited one
     assert cs.main(["--out-dir", str(out)]) == 0
-    assert sorted(p.name for p in out.iterdir()) == ["suite_met_catchem_ccpp.xml"]
+    assert sorted(p.name for p in out.iterdir()) == [
+        "suite_catchem_ccpp_cece_control.xml",
+        "suite_cece_met_catchem_ccpp.xml",
+        "suite_met_catchem_ccpp.xml",
+    ]
     (out / "suite_met_catchem_ccpp.xml").unlink()
     caplog.clear()
     with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
@@ -131,7 +174,9 @@ def test_rungs_that_share_a_suite_run_the_same_processes() -> None:
     doc["rungs"]["twin"] = twin
     shared = cs.ladder_suites(ld.Ladder.model_validate(doc))
     assert [(s.name, s.rungs) for s in shared] == [
-        ("met_catchem_ccpp", ["met_catchem_ccpp", "twin"])
+        ("met_catchem_ccpp", ["met_catchem_ccpp", "twin"]),
+        ("cece_met_catchem_ccpp", ["cece_met_catchem_ccpp"]),
+        ("catchem_ccpp_cece_control", ["catchem_ccpp_cece_control"]),
     ]
     twin["pathways"] = twin["pathways"] | {"wetdep": "off"}
     with pytest.raises(ValueError, match="suite met_catchem_ccpp: rung twin runs"):

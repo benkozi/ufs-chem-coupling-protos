@@ -31,6 +31,13 @@ SET_NAMES = (
     "fd_extemis.yaml",
     "ufs.configure.atmaero_cece.IN",
 )
+CCPP_CECE_NAMES = (
+    "cece.yaml",
+    "CATChem_new_config.yml",
+    "CATChem_emission.yml",
+    "fd_extemis.yaml",
+    "ufs.configure.atm_cece_first.IN",
+)
 # The exact files of every rung's set, and the manifest defaults its data come from (issue #21).
 RUNG_FILES = {
     "met_catchem": (
@@ -51,6 +58,9 @@ RUNG_FILES = {
     "met_catchem_ccpp": ("CATChem_new_config.yml", "ufs.configure.atm.IN"),
     # CECE first, every export hosted by MET, no CATChem
     "cece_met_all": ("cece.yaml", "fd_extemis.yaml", "ufs.configure.atm_cece_first.IN"),
+    # CATChem through CCPP fed by CECE: the cap's set without the field mapping, on the CECE-first template
+    "cece_met_catchem_ccpp": CCPP_CECE_NAMES,
+    "catchem_ccpp_cece_control": CCPP_CECE_NAMES,
 }
 RUNG_MANIFEST_DEFAULTS = {
     "met_catchem": ANALYTIC_MANIFEST_DEFAULTS,
@@ -62,6 +72,8 @@ RUNG_MANIFEST_DEFAULTS = {
     "met_catchem_removal": MANIFEST_DEFAULTS,
     "met_catchem_ccpp": MANIFEST_DEFAULTS,
     "cece_met_all": MANIFEST_DEFAULTS,
+    "cece_met_catchem_ccpp": ANALYTIC_MANIFEST_DEFAULTS,
+    "catchem_ccpp_cece_control": MANIFEST_DEFAULTS,
 }
 EIGHT = (
     "extemis",
@@ -85,6 +97,8 @@ RUNG_PATHWAYS = {
     "met_catchem_removal": FOUR,
     "met_catchem_ccpp": FOUR,
     "cece_met_all": {},
+    "cece_met_catchem_ccpp": {"seasalt": True, "extemis": True},
+    "catchem_ccpp_cece_control": dict.fromkeys(EIGHT, True),
 }
 
 
@@ -527,6 +541,42 @@ def test_the_checked_in_set_is_what_the_generator_writes(wm_set: Path) -> None:
     assert sorted(p.name for p in CHECKED_IN.iterdir()) == sorted(SET_NAMES)
     for name in SET_NAMES:
         assert (CHECKED_IN / name).read_bytes() == (wm_set / name).read_bytes(), name
+
+
+CHECKED_IN_CCPP = REPO_ROOT / "configs/wm/catchem_ccpp_cece_control"
+
+
+def test_the_checked_in_ccpp_set_is_what_the_generator_writes(tmp_path: Path) -> None:
+    # the pytest twin of the CTest wm_configs_catchem_ccpp_cece_control_in_sync (issue 30, step 7)
+    out = tmp_path / "set"
+    assert generate(out, rung="catchem_ccpp_cece_control") == 0
+    assert sorted(p.name for p in CHECKED_IN_CCPP.iterdir()) == sorted(CCPP_CECE_NAMES)
+    for name in CCPP_CECE_NAMES:
+        assert (CHECKED_IN_CCPP / name).read_bytes() == (out / name).read_bytes(), name
+
+
+def test_the_ccpp_set_is_the_caps_science_and_inventories(
+    wm_set: Path, tmp_path: Path
+) -> None:
+    # the no-CHM set runs what the cap's set runs: the same cece.yaml, emission map and field dictionary
+    # fragment, and a science config that differs in nothing but the provenance header
+    out = tmp_path / "ccpp"
+    assert generate(out, rung="catchem_ccpp_cece_control") == 0
+
+    def body(path: Path) -> str:
+        return "\n".join(
+            line for line in path.read_text().splitlines() if not line.startswith("#")
+        )
+
+    for name in ("cece.yaml", "CATChem_emission.yml", "fd_extemis.yaml"):
+        assert body(out / name) == body(wm_set / name), name
+    assert body(out / "CATChem_new_config.yml") == body(
+        wm_set / "CATChem_new_config.yml"
+    )
+    assert not (out / "CATChem_field_mapping.yml").exists()
+    # every export is hosted: the emission scheme reads the host's list
+    science = yaml.safe_load((out / "CATChem_new_config.yml").read_text())
+    assert science["processes"]["extemis"]["source"] == "nuopc_import"
 
 
 def test_the_checked_in_set_is_valid() -> None:

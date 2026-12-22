@@ -94,7 +94,7 @@ tools/ci.sh test c96
 tools/ci.sh test wm
 ```
 
-(`wm`: the checked-in weather-model set run as it is, end of section 16; 336 s and 1.44 GB per PET, kept out of `ci`. `tools/ci.sh test "ci|wm"` runs both labels in one build.) A third word onward is passed to ctest (`tools/ci.sh test ci -R proto_met_catchem$`). The fix files live in a BuildKit cache mount on the builder (`id=protos-data`), so the EMC download happens once per node; on failure the step prints the ESMF log errors of the prototype run directories. The image people run is still `final` (`compose.yaml` pins `target: final`).
+(`wm`: the checked-in weather-model sets run as they are for the day, kept out of `ci`: the cap's, end of section 16, 336 s and 1.44 GB per PET; and since section 30 the no-CHM set through CCPP, 1721 s and 1.40 GB. `tools/ci.sh test "ci|wm"` runs both labels in one build.) A third word onward is passed to ctest (`tools/ci.sh test ci -R proto_met_catchem$`). The fix files live in a BuildKit cache mount on the builder (`id=protos-data`), so the EMC download happens once per node; on failure the step prints the ESMF log errors of the prototype run directories. The image people run is still `final` (`compose.yaml` pins `target: final`).
 
 | Job | Command inside the container |
 | --- | --- |
@@ -1845,8 +1845,10 @@ Until this task the five configurations a prototype can run were made five ways:
 | `met_catchem_removal` | `ATM CHM` | analytic meteorology of `data/C48_realistic`; its optics tables; no inventory | `seasalt`, `wetdep`, `settling`, `drydep` nuopc; the rest off | the production science config with four processes through the cap; `met_tracer_totals.yaml` | `gen_configs_met_catchem_removal`, `stage_`/`proto_`/`verify_met_catchem_removal` (two hours); `_day` (`ccpp`) | 286.8 s (two hours: 25.4 s) | 781 MB | section 27 |
 | `met_catchem_ccpp` | `ATM` | the same | the same four, ccpp (`ccpp_suite: met_catchem_ccpp`) | no CHM: MET hosts the CCPP suite; the weather model's ATM-only driver file | `gen_configs_met_catchem_ccpp`, `stage_`/`proto_`/`verify_met_catchem_ccpp`, `log_`, the two totals tests, the two fault cases (two hours); `_day` (`ccpp`) | 805.1 s (two hours: 72.6 s) | 887 MB | section 27 |
 | `cece_met_all` | `ATM CECE` | the realistic mock `ExtData`: 18 gridded categories, 33 variables | none (no CATChem) | CECE before the atmosphere (driver row `atm_cece_first`: `CECE`, `CECE -> ATM`, `ATM phase1`, `ATM phase2`); MET hosts all 33 exports by reference, checks their time at phase1 and removes its unconnected exports, as UFSATM does; conservation of every export at every step | `gen_configs_cece_met_all`, `_cece_valid`, `stage_`/`proto_`/`verify_cece_met_all`, `log_cece_met_all`, `_wrong_count_fails`, `conservation_cece_met_all`, `_tight_tolerance_fails`, the late-provider failure case | 64.2 s | 565 MB | section 28 |
+| `cece_met_catchem_ccpp` | `ATM CECE` | the analytic inventories: 6 categories, 20 variables | `extemis`, `seasalt`, both ccpp (`ccpp_suite: cece_met_catchem_ccpp`) | no CHM with emissions: MET hosts the suite and all 20 exports, and gives the suite one list of them; CATChem's CCPP emission scheme reads each where CECE wrote it; totals compared with `cece_met_catchem` | `gen_configs_cece_met_catchem_ccpp`, `stage_`/`proto_`/`verify_cece_met_catchem_cap` and `_ccpp`, `log_`, `stdout_`, the two totals tests, the unhosted-import failure case (two hours); `_day` and `conservation_cece_met_catchem_ccpp_day` (`ccpp`) | 352.7 s (two hours: 29.9 s); the cap's pair run 86.4 s (9.2 s) | 678 MB | section 30 |
+| `catchem_ccpp_cece_control` | `ATM CECE` | the realistic mock `ExtData` | `extemis`, `seasalt`, `dust`, `wetdep`, `settling`, `drydep`, `so4chem`, `carbchem`, all ccpp (`ccpp_suite: catchem_ccpp_cece_control`) | `catchem_cece_control` without CHM: the production science config with every process through CCPP, 33 exports in the list; the set is checked in (`configs/wm/catchem_ccpp_cece_control`) and staged unmodified | `wm_configs_catchem_ccpp_cece_control_in_sync`, `_stale_copy_fails`, `stage_`/`proto_`/`verify_wm_catchem_ccpp_cece_control`, `exit_`, `stdout_`, `log_`, `conservation_` (two hours); `_day` (`wm`) | 1720.7 s (two hours: 141.4 s) | 1.40 GB (two hours: 990 MB) | section 30 |
 
-Both tools are run as `uv run python -m tools.<name>` from the repository root. The run itself is `mpirun -np <pets> <build>/protos/met_catchem/esmApp` in the staged directory (`esmApp` reads `./ufs.configure` by default). Times and memory are from the cloud builder's amd64 node on 2026-12-21 (`tools/ci.sh test ci`, `tools/ci.sh test wm`; the last three rows on 2026-12-22): CTest's time of the `proto_` test, and the largest resident memory over the PETs on the driver's end-of-run line.
+Both tools are run as `uv run python -m tools.<name>` from the repository root. The run itself is `mpirun -np <pets> <build>/protos/met_catchem/esmApp` in the staged directory (`esmApp` reads `./ufs.configure` by default). Times and memory are from the cloud builder's amd64 node on 2026-12-21 (`tools/ci.sh test ci`, `tools/ci.sh test wm`; the last five rows on 2026-12-22): CTest's time of the `proto_` test, and the largest resident memory over the PETs on the driver's end-of-run line.
 
 ### The ladder file
 
@@ -1878,6 +1880,7 @@ Files a rung's set holds, no more and no fewer (`tools/tests/test_wm_configs.py`
 | `met_catchem_removal` | `CATChem_new_config.yml` (the production file patched, no `emission_filename`), `CATChem_field_mapping.yml`, `ufs.configure.atmaero.IN` |
 | `met_catchem_ccpp` | `CATChem_new_config.yml` (the same patch), `ufs.configure.atm.IN` |
 | `cece_met_all` | `cece.yaml`, `fd_extemis.yaml`, `ufs.configure.atm_cece_first.IN` (the `ATM CECE` template with CECE first and its own `CECE -> ATM` line) |
+| `cece_met_catchem_ccpp`, `catchem_ccpp_cece_control` | `cece.yaml`, `CATChem_new_config.yml`, `CATChem_emission.yml`, `fd_extemis.yaml`, `ufs.configure.atm_cece_first.IN`; no `CATChem_field_mapping.yml` (the cap's table) |
 
 The generator writes a set into a scratch directory beside `--out` and moves the files in once every check has passed, so a generation that fails leaves the directory as it was. When CECE's validator rejects the emitted `cece.yaml`, that file is kept beside the set as `cece.yaml.rejected` (the error names it); the next generation that passes removes it.
 
@@ -1895,7 +1898,7 @@ The three templates carry the weather model's atparse placeholders and `Verbosit
 | `--regdecomp NX NY` | `regdecomp_per_tile:` in the prototype's block (product = N / 6; default `1 x N/6`) |
 | `--grid-source mosaic\|analytic` | `analytic` is the file-free debug grid of the `local` variant |
 | `--hours N` | run N hours of the manifest's clock (`run_hours:`; section 27). Refused above the clock's length |
-| `--fault component_order\|phase_order\|unknown_suite\|run_hours\|late_provider` | a failure case: CECE listed before ATM, `ATM phase2` before `ATM phase1`, a `ccpp_suite:` no build holds (the rung's with `_unknown` appended), `run_hours:` one hour above the manifest's clock, or `ATM phase1` moved ahead of the `CECE` that feeds it (a rung whose sequence starts with `CECE`; section 28). Not combinable with `--verify` |
+| `--fault component_order\|phase_order\|unknown_suite\|run_hours\|late_provider\|unhosted_import` | a failure case: CECE listed before ATM, `ATM phase2` before `ATM phase1`, a `ccpp_suite:` no build holds (the rung's with `_unknown` appended), `run_hours:` one hour above the manifest's clock, `ATM phase1` moved ahead of the `CECE` that feeds it (a rung whose sequence starts with `CECE`; section 28), or the first export left out of MET's hosted imports (a rung with `extemis: ccpp`; section 30). Not combinable with `--verify` |
 | `--extdata DIR` | another target for the `ExtData` link (default: `ExtData` beside the manifest). The run reads through the link, so the daily files are looked for under `DIR` and MET's hosted files are named under it |
 | `--prototype`, `--data-root`, `--ladder`, `--log-level` | the run's name (default: the rung's), the directory the manifest's paths are relative to, another ladder, the log level |
 | `--verify` | compare the directory with the set instead of staging: the YAML files byte for byte, `ufs.configure` starting with the filled template, `fd.yaml` equal to the base dictionary with the set's fragment, each link to its target |
@@ -1978,7 +1981,7 @@ Issue #30 brings CATChem's CCPP pathway into the prototypes in seven steps. This
 | --- | --- |
 | Branch | `benkozi/CATChem@feature/cece-coupling-ccpp`, cut from `feature/cece-coupling-proto` at `9e8085c4` |
 | Merge commit | `fdb6acc0` (parents `9e8085c4` and `bbakernoaa/CATChem@feat/catchem_ccpp` `a45a6478`) |
-| Pinned commit | `0eb52fe0` (the merge plus one commit of build fixes); `7153c0fd` since section 29 (the shared emission step) |
+| Pinned commit | `0eb52fe0` (the merge plus one commit of build fixes); `7153c0fd` since section 29 (the shared emission step); `fa5ed318` since section 30 (the CCPP emission scheme) |
 | What it brings | `drivers/ccpp` (the lifecycle scheme, one driver per process, `catchem_apply_tendency`, the context, layout, conversion and adapter modules, their `.meta` files), `src/api/CATChem_CCPP_Context.F90`, and the fork's changes to `drivers/nuopc` and the C++ core |
 | MUSICA | `src/external/musica` at `31bd9aa0`, the pin of `ufs-community/CATChem@develop` and of the fork (the prototypes' branch had `9a5768c6`) |
 
@@ -2614,3 +2617,178 @@ To repeat the comparison: copy the checkout with `extern/CATChem` at the older c
 - A point-source category (`catchem_emis_apply_points`): it is file-fed, was not moved, and no prototype has one.
 - A profile: the run-time difference is read from CTest's wall times only.
 - Nothing was pushed. `extern/CATChem` points at a commit that exists only in this checkout until `feature/cece-coupling-ccpp` is pushed to the fork.
+
+## 30. CATChem through CCPP, steps 6 and 7: the emission scheme and the second prototype (issue #30, 2026-12-22)
+
+CECE's emissions now reach CATChem with no CHM component. CATChem has a CCPP emission scheme that takes one argument from the host: a list of the emission fields another component provides. MET hosts CECE's exports by reference (section 28), fills the list once at initialization with a name, a level count and a pointer per export, and runs the suite; the scheme reads each field where CECE wrote it. Two rungs run this: `cece_met_catchem_ccpp` on the analytic inventories, compared with the cap's `cece_met_catchem`, and `catchem_ccpp_cece_control`, the production science config with all eight processes, checked in under `configs/wm`.
+
+| | |
+| --- | --- |
+| CATChem commit | `fa5ed318` on `feature/cece-coupling-ccpp` (local; not pushed) |
+| Rungs | `cece_met_catchem_ccpp`, `catchem_ccpp_cece_control`: `ATM CECE`, driver row `atm_cece_first`, `hosted_imports: all` |
+| Suites | `protos/ccpp/suites/suite_cece_met_catchem_ccpp.xml`, `suite_catchem_ccpp_cece_control.xml` (written by `python -m tools.ccpp_suite`) |
+| Checked-in set | `configs/wm/catchem_ccpp_cece_control` (5 files; `update_wm_configs_catchem_ccpp_cece_control` refreshes it) |
+| Tests | `protos/cece_met_catchem_ccpp/CMakeLists.txt` |
+
+### Generate, stage, run, compare
+
+```sh
+uv run python -m tools.gen_configs --rung cece_met_catchem_ccpp --manifest data/C48/manifest.yaml --out build/gen/cece_met_catchem_ccpp_C48 --layout run-dir
+uv run python -m tools.stage_wm_run --rung cece_met_catchem_ccpp --set build/gen/cece_met_catchem_ccpp_C48 --out run_ccpp --manifest data/C48/manifest.yaml --pets 6 --hours 2
+(cd run_ccpp && mpirun -np 6 <build>/protos/met_catchem/esmApp ufs.configure)
+uv run python -m tools.check_tracer_totals --expected run_cap --actual run_ccpp --rtol 2e-4
+```
+
+`run_cap` is rung `cece_met_catchem` staged the same way from `build/gen/C48`. The control rung is staged from its checked-in set: `--rung catchem_ccpp_cece_control --set configs/wm/catchem_ccpp_cece_control --manifest data/C48_realistic/manifest.yaml`.
+
+```sh
+tools/ci.sh test ci -R "cece_met_catchem_c[ac]p|catchem_ccpp_cece_control"   # both rungs, two hours each
+tools/ci.sh test ccpp -R cece_met_catchem                                    # the analytic pair, the day
+tools/ci.sh test wm -R catchem_ccpp_cece_control                             # the control rung, the day
+```
+
+### The list type and the scheme (CATChem)
+
+```fortran
+type catchem_emis_field_t
+   character(len=64) :: name = ''                    ! extemis_<category>_<field>
+   integer :: nlev = 0                               ! the field's own level count: 1, or the model's
+   real(kind_phys), pointer :: data(:, :) => null()  ! the host's memory, columns by levels, level 1 the surface
+end type
+type catchem_emis_list_t                             ! CCPP type table: drivers/ccpp/catchem_emis_list.meta
+   integer :: nfields = 0
+   type(catchem_emis_field_t), allocatable :: fields(:)
+end type
+```
+
+| File (`extern/CATChem/drivers/`) | What |
+| --- | --- |
+| `ccpp/catchem_emis_list.F90`, `.meta` | the two types, `catchem_emis_list_add` (the host's call: refuses an empty name, a duplicate, a null or empty pointer, memory that is not contiguous), `catchem_emis_list_find`, and `catchem_emis_list_apply_field`, which finds one configured field by name and passes the block's columns to step 5's `catchem_emis_apply_field` |
+| `ccpp/catchem_emis_driver.F90`, `.meta` | scheme `catchem_emis_driver` (`_register`, `_init`, `_run`, `_final`). `_run` takes the constituents, layer pressure, temperature, humidity, interface pressure, boundary layer height, longitude, latitude, the clock as three integers, the block's first column and the list. It walks the emission map's active categories, applies each field to a staging copy of the constituents and stages the result as a tendency under the name `extemis`, which `catchem_apply_tendency` applies |
+| `ccpp/catchem_emis_met.F90` | `catchem_emis_bind_met_targets`: a field the emission map sends to a meteorology target (`MET_CLAYFRAC`, `MET_SANDFRAC`, `MET_SSM`, `MET_RDRAG`, `MET_USTAR_THRESHOLD`) is bound to the dust process from the list, in place. The dust scheme calls it |
+| `shared/catchem_emis_core_mod.F90` | what both drivers need from the C++ core for an emission step, moved out of the cap: the active categories and their rules, a field's target tracers, and the biomass-burning limiter with its optics tables. Built into the `CATChem` API library; the cap uses it too, so there is one copy |
+
+How the host declares the argument (`protos/ccpp/proto_ccpp_data.meta`); the scheme's entry is the same with `intent = in`:
+
+```ini
+[ catchem_emis_fields ]
+  standard_name = catchem_emission_field_list
+  units = none
+  dimensions = ()
+  type = catchem_emis_list_t
+```
+
+The suite of the control rung, in order: group `catchem1` is `catchem_ccpp`, then the emission scheme, sea salt, dust, wet deposition, settling and dry deposition, each followed by `catchem_apply_tendency`; group `catchem2` is `so4chem` and `carbchem`, each followed by it. `tools/ccpp_suite.py` writes the scheme name `catchem_emis_driver` for the ladder's `extemis`.
+
+What capgen (`b992db8`) required, found by running it: the type's table may sit in its own `.meta` file among the scheme files, and an argument of that type is passed like any other; every argument of a scheme must be in the host's metadata, the optional ones too; host and scheme must name each dimension alike. The type and argument tables follow the CCPP documentation's metadata rules ([`ccpp-table-properties` and `ccpp-arg-table`](https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/CompliantPhysicsParams.rst#L134-L376)), read from the rolling `main` snapshot and checked against the framework that is built.
+
+### Changes to the other schemes
+
+| Scheme | Change | Why |
+| --- | --- | --- |
+| dust | two arguments, `first_column` and the list; five inputs bound from the list | its clay and sand fractions, sediment supply, drag partition and threshold velocity are CECE exports |
+| dust | its table gains `vegetation_area_fraction`, `leaf_area_index`, `surface_friction_velocity` and `surface_roughness_length` (cm, converted to m as the dry deposition scheme does) | the Fortran had these as optional arguments the table did not pass, so no host could: FENGSHA, the production dust scheme, stopped with `Process dust missing required field GVF` |
+| dry deposition | `instantaneous_3d_cloud_fraction` on `adjusted_vertical_layer_dimension_for_radiation` | `so4chem`, `gaschem` and `photolysis` declare it so and the fork's `GFS_typedefs.meta` does too; with two names no host could serve one suite holding both |
+| `so4chem`, `carbchem` | none | the task document planned the list argument for them. Their oxidants (`oh`, `h2o2`, `no3`) are tracers the emission scheme writes, so they read nothing from the list |
+
+### MET as the host of the list
+
+- `proto_ccpp_host` has `ccpp_host_add_emission_field(name, data, failure)` and `ccpp_host_emission_field_count()`. A field must cover the PET's columns and have one level or the model's.
+- `proto_met` adds every hosted import in `DataInitialize`, after it has checked the field's share status: the field's own array is remapped to columns by levels with `c_f_pointer` (no copy) and must be one contiguous block of the PET's cells. One line per PET follows: `MET: CCPP emission list holds <n> fields, each the provider's storage (filled once; no copy in a step)`. The run phases never touch the list.
+- Host variables added: `sea_land_ice_mask` (0 sea, 1 land, 2 sea ice where the sea part has any ice; dust and `so4chem` take it), `vegetation_area_fraction`, the dimension `adjusted_vertical_layer_dimension_for_radiation` (equal to the layer count) and the list. The host table has 51 variables and 5 dimensions.
+- The ladder refuses `extemis: ccpp` without `CECE` in the components or without `hosted_imports: all`.
+
+### Copies per step
+
+At C48 on 6 PETs a PET has 2304 columns, 127 levels and 23 CATChem species: one levels-deep field is 2.3 MB, the whole tracer state 54 MB.
+
+| | NUOPC cap (`cece_met_catchem`) | CCPP (`cece_met_catchem_ccpp`) |
+| --- | --- | --- |
+| An emission field | read where CECE wrote it (section 29) | read where CECE wrote it, through the list |
+| Emission scratch | one `work(ncol, nz)` per category | the same |
+| Tracers | the cap's own copy of MET's tracers for the whole run (`chem_buffer`) | per scheme and step, a staging copy of the constituents and a tendency of the same size, as every CATChem CCPP scheme makes; the emission scheme adds one such pair |
+| Levels-deep emission arrays held | CECE's own, once | CECE's own, once |
+
+The thin CECE export (one level for a surface field) is still a follow-up: the list and both drivers accept one level already.
+
+### What differs between the two pathways' totals
+
+The emission arithmetic is one routine behind both drivers, and the five aerosol tracers the emissions feed agree to rounding (largest relative difference 8e-16 over two hours, 7e-15 over the day). The gases do not, by two constants the drivers disagree on:
+
+| Constant | Cap | CCPP conversion (`catchem_ccpp_conversion.F90`) | Effect |
+| --- | --- | --- | --- |
+| molar mass of dry air, between the host's kg/kg and CATChem's ppm | 28.9644 g/mol (`AIRMW`) | 28.9647 g/mol | 1.036e-5 on every gas an emission adds to: `so2`, `no3`, `h2o2` |
+| gas constant of dry air, behind the dry density a number-concentration field (`1/cm3`) is converted with | 287.0 J/kg/K | 287.05 J/kg/K | 1.74e-4, less the line above: 1.640e-4 on `oh` (category `gmi`, `apply_method: replace`) |
+
+Sea salt differs by 2.4e-7 over the two hours (section 27's pair, with dry deposition as well: 2.8e-6). The differences are constant factors: the day's are the two hours' to four digits. The registered tolerance is `PROTOS_CCPP_CECE_TOTALS_RTOL` = 2e-4: the two constants bound the difference at 1.75e-4. Both constants are CATChem's; aligning them is a CATChem change that would move every CCPP result.
+
+### What the control rung does and does not test
+
+- All eight processes run every step on every PET (60 invocations each in two hours), none reports an error on stdout, and the fire limiter's optics tables load through the scheme (`CATCHEM_EMISSION catchem_emis_init_mie: loaded 6 Mie optics tables for the BB emission limiter`, once per PET).
+- Conservation holds over all 33 hosted imports at every step: the arrays the scheme reads are the ones MET totals.
+- **Dust emits nothing on this mock data.** The mock threshold velocity is 550 to 1000 (the file's statistics) against a friction velocity of 0.3 m/s, so FENGSHA's flux is zero (`dust_constituent_max_abs_delta` is 0 at every step). The run proves the dust scheme gets every input it requires, five of them from the list; it proves nothing about dust's numbers. The cap's control run reads the same inputs.
+- There is no totals comparison with the cap's `catchem_cece_control`: that rung writes no totals file, and the two orders of the processes differ (the cap follows the config's `run_phases`, the suite its own order).
+
+### Tests
+
+| Test | Label | What it holds |
+| --- | --- | --- |
+| `test_emis_list` (CATChem, with `CATCHEM_CCPP_TEST_STUBS=ON`) | CATChem's | on 3 columns and 4 levels: a one-level field and a field on every level each give the shared step's tracers bit for bit; the list points at the host's memory and does not write it; a block that starts at a later column gives its columns of the whole call; a duplicate name, a null pointer, memory that is not contiguous, a blank name, a field the host did not list and a block past the field's columns are refused by name |
+| `gen_configs_cece_met_catchem_ccpp` | `ci` | the analytic set of the rung |
+| `wm_configs_catchem_ccpp_cece_control_in_sync`, `_stale_copy_fails` | `ci` | the checked-in set is what the generator writes |
+| `proto_cece_met_catchem_cap`, `proto_cece_met_catchem_ccpp` (each with `stage_`, `verify_`) | `ci` | the pair, two hours |
+| `log_cece_met_catchem_ccpp` | `ci` | the driver hosts the suite; the template's own `CECE -> ATM`; 20 imports `ShareStatusField=shared`, none `not shared`; 6 list lines with 20 fields (one per PET, written only at initialization); 6 host start and stop lines; the imports at phase1's time; `so2` grows; no `ERROR`; memory under the ceiling |
+| `stdout_cece_met_catchem_ccpp` | `ci` | no `CATChem ERROR`, no `CATCHEM_EMISSION warning` |
+| `cece_met_catchem_ccpp_totals_match_the_cap`, `_totals_differ_at_zero_tolerance` | `ci` | 14 of 14 tracers non-zero and within 2e-4; at zero tolerance a tracer, a stamp and both totals are named |
+| `proto_cece_met_catchem_ccpp_unhosted_import_fails`, `log_..._unhosted_import` | `ci` | the list's failure case: staged with `--fault unhosted_import`, the list holds 19 fields and the run stops in step 1 with `CATChem emission list has no field extemis_anthro_NO, which the emission configuration applies` |
+| the pair with `_day`, `conservation_cece_met_catchem_ccpp_day` | `ccpp` | the day; `anthro/SO2` conserved at the hourly stamps |
+| `proto_wm_catchem_ccpp_cece_control` with `stage_`, `verify_`, `exit_`, `stdout_`, `log_`, `conservation_` | `ci` | the control rung, two hours: exit status 0; 33 imports shared; 6 list lines with 33 fields; conservation of 33 fields of 18 streams; memory under the ceiling |
+| the same with `_day` | `wm` | the day |
+| `tools/tests` | pytest | 462 tests, 100% coverage: the two rungs, their set files and suites, the ladder's two refusals, the `unhosted_import` fault |
+
+### Messages added
+
+| Where | Message |
+| --- | --- |
+| ladder | `extemis on the ccpp pathway needs CECE in components [...]`; `extemis on the ccpp pathway needs hosted_imports: all` |
+| staging | `fault unhosted_import needs a rung with extemis on the ccpp pathway` |
+| MET | `MET: hosted import <name> is not one contiguous block of <nx> x <ny> cells, so the CCPP host cannot read it in place` |
+| host | `ccpp_host_add_emission_field: <name> has <n> columns, the host has <m>`; `... has <n> levels; expected 1 or <nlev>`; `... no suite is started on this process` |
+| list | `CATChem emission list has no field <name>, which the emission configuration applies` (or `maps to <MET_...>`); `CATChem emission list: field <name> has <n> levels, expected 1 or <nz>`; `... is already in the list`; `... is not contiguous in memory, so it cannot be read in place` |
+| scheme, stdout | `CATCHEM_EMISSION warning: <the shared step's warning>` (the first 20); `CATCHEM_EMISSION catchem_emis_init_mie: ...` |
+
+A scheme's error reaches the PET log as `MET: CCPP host, step <n>: ccpp_physics_run group <group>: <message>` and stops the run.
+
+### Measured (2026-12-22)
+
+Cloud builder amd64 node unless noted; 6 PETs, C48, 127 levels, 720 s steps.
+
+| Check | Result |
+| --- | --- |
+| `tools/ci.sh test ci`, the final tree | **142 of 142 in 791.2 s** (15 min 48 s with the image build): the 119 of section 29 and 23 new. No existing test's tolerance or input was edited. `met_tracer_totals.yaml` is byte-identical to section 29's in all 7 runs that existed then (`cmp`), so the cap's move to `catchem_emis_core_mod` and the dry deposition table's dimension changed no number |
+| `tools/ci.sh test ci -R "cece_met_catchem_c[ac]p\|catchem_ccpp_cece_control"` | **26 of 26 in 208.5 s** (4 min 5 s with the image build) |
+| the analytic pair, two hours (`ci`) | cap 9.2 s, CCPP 29.9 s; largest relative difference of the totals **1.640e-04** (`oh`, at 2021-03-22T07:36: 4.047446384e-02 through the cap, 4.048110134e-02 through CCPP); `so2`, `no3`, `h2o2` 1.036e-05; sea salt 2.446e-07; `so4`, `oc1`, `oc2`, `bc1`, `bc2` at most 8e-16; 14 of 14 tracers non-zero |
+| the analytic pair, the day (`tools/ci.sh test ccpp -R cece_met_catchem`) | **14 of 14 in 465.0 s** (8 min 14 s with the image build): cap 86.4 s, CCPP 352.7 s; the same four differences to four digits (1.640e-04, 1.036e-05, 2.446e-07); the aerosols at most 7.1e-15; `anthro/SO2` conserved at the hourly stamps within 2e-6 |
+| the control rung, two hours (`ci`) | 141.4 s; 60 invocations of each of the seven process schemes and 480 host updates (8 per PET and step); conservation of 33 fields of 18 streams, 330 records |
+| the control rung, the day (`tools/ci.sh test wm -R catchem_ccpp_cece_control`) | **8 of 8 in 1748.2 s** (29 min 38 s with the image build): the run 1720.7 s, exit status 0; the cap's control run takes 336 s (section 16) |
+| resident memory per PET, analytic rung | after initialization 482,296 KB; at the end 675,556 KB (two hours) and **678,084 KB** (the day); peak 906,488 KB. The cap's pair run: 281,440, **575,040** and 636,480 KB |
+| the same, control rung | after initialization 647,644 KB; at the end 990,044 KB (two hours) and **1,397,396 KB** (the day); peak 1,655,480 KB. The cap's control run ends at 1.44 GB (section 16) |
+| ceilings registered | 800,000 KB (analytic rung, both lengths); 1,150,000 KB (control, two hours); 1,700,000 KB (control, the day) |
+| the list's failure case | the run stops in step 1 after 3.6 s; each PET's list holds 19 fields |
+| the first run of the control rung, before the dust table had the FENGSHA inputs | stopped in step 1: `MET: CCPP host, step 1: ccpp_physics_run group catchem1: core_run_process [dust]: Process dust missing required field GVF` |
+| capgen and the build, local image (GCC 13, Rosetta) | configure and build exit 0 with 3 suites: 22 cap and runtime files, 10 scheme sources, 6 dependencies; `esmApp --ccpp-suites` lists the three; the 13 suite, capgen, probe and set-sync tests pass |
+| CATChem's own tests, local image, CATChem configured with `CATCHEM_BUILD_TESTING=ON`, `CATCHEM_CCPP_TEST_STUBS=ON` | `test_emis_list`, `test_emis_apply`, `test_emis_time_weight`, the NUOPC contract, source, transform and diagnostics tests: **15 of 15** (before the dust table's four inputs were added; that change is covered by the cloud runs) |
+| CATChem's pre-commit hooks on the changed files | clean |
+| `uv run pytest tools/tests --cov` (this Mac) | 462 passed, 100% |
+| `pre-commit run --all-files` (this Mac) | clean |
+| cloud builder time used by these two steps | five runs, 60 minutes (2, 4, 30, 8 and 16) |
+
+The control rung's day grows from 0.65 GB after initialization to 1.40 GB, as the cap's does (0.52 to 1.44 GB, measured 2026-11-10, before section 29's saving of 81 MB); the analytic rung does not grow after its second hour. The CCPP analytic run holds 103 MB more than the cap's at the end and peaks 270 MB higher. The staging copies of the copies-per-step table are the candidate; the difference was not attributed.
+
+### Not run
+
+- **An Intel build**, and Gaea C7 through ufs-chem-assay: the user's. The harness's adapter must initialize `extern/ccpp-framework`.
+- CATChem's own CCPP library target with the test stubs (`CCPP_CATChem_interface`): it does not build upstream (`ccpp_host_constituents.mod` is missing); the new sources compile in it to objects and in the prototypes whole.
+- A CATChem unit test of the scheme itself: `test_emis_list` covers the list module; the scheme is exercised by the prototypes' runs.
+- The `c96`, `profile` and `local` labels.
+- Nothing was pushed. `extern/CATChem` points at `fa5ed318`, which exists only in this checkout until `feature/cece-coupling-ccpp` is pushed to the fork; the cloud image builds from the working tree, so the runs above do not need the push.

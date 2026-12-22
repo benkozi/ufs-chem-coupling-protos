@@ -54,6 +54,18 @@ protos_rung_set(
   LABELS c96
 )
 
+# Rung cece_met_catchem_ccpp (ATM CECE, issue #30 step 7): the analytic inventories through CATChem's CCPP
+# emission scheme, MET the host of the suite and of every CECE export.
+protos_rung_set(
+  NAME gen_configs_cece_met_catchem_ccpp
+  RUNG cece_met_catchem_ccpp
+  RESOLUTION C48
+  OUT cece_met_catchem_ccpp_C48
+  FIXTURE genconfigs_cece_met_catchem_ccpp
+  DATA_FIXTURE mockdata
+  LABELS ci
+)
+
 # Rung cece_met_catchem (ATM CHM CECE) on the analytic inventories (task 6). One set serves every PET count:
 # the layout is a staging option.
 set(GEN_DIR ${PROJECT_BINARY_DIR}/gen/C48)

@@ -12,6 +12,10 @@
 !!                     constituents back into the host's tracers, ccpp_physics_timestep_final
 !!   ccpp_host_final   ccpp_physics_final, the constituent array, the context, ccpp_final
 !!
+!!   ccpp_host_add_emission_field   one entry of the emission field list the schemes are given: a name and
+!!                     the provider's storage (no copy). Called once per field after ccpp_host_init, before
+!!                     the first step; ccpp_host_final empties the list.
+!!
 !! The state is this process's: one context for the PET's block of columns. The host associates the
 !! meteorology pointers of proto_ccpp_data before ccpp_host_init and owns that memory; the tracers are the
 !! host's array, passed to ccpp_host_step. The framework owns the constituent array (one copy of every
@@ -32,16 +36,18 @@ module proto_ccpp_host
   use CATChem_API, only: CATChem_Manifest
   use CATChem_Context_Registry, only: ccpp_context_handle, ccpp_context_create, ccpp_context_bind_manifest, &
                                       ccpp_context_initialize_model, ccpp_context_destroy, CCPP_CTX_OK
-  use proto_ccpp_data, only: ncols, nlev, nlevi, nsoil, dtp, catchem_context_id, catchem_context_generation, &
+  use proto_ccpp_data, only: ncols, nlev, nlevi, nlev_rad, nsoil, dtp, catchem_context_id, catchem_context_generation, &
                              catchem_interval_id, catchem_interval_token, catchem_process_subcycle, catchem_coupling_site, &
                              catchem_duration_seconds, catchem_year, catchem_month, catchem_day, catchem_day_of_year, &
-                             catchem_hour, catchem_minute, catchem_second
+                             catchem_hour, catchem_minute, catchem_second, catchem_emis_fields
+  use catchem_emis_list, only: catchem_emis_list_add
 
   implicit none
 
   private
 
   public :: ccpp_host_print_suites, ccpp_host_init, ccpp_host_step, ccpp_host_final, ccpp_host_mass_ratio_factor
+  public :: ccpp_host_add_emission_field, ccpp_host_emission_field_count
 
   integer, parameter :: NAME_LEN = 64
   !> What the fork's host names the place in its step that runs the CATChem groups.
@@ -137,6 +143,7 @@ contains
     ncols = n_columns
     nlev = n_levels
     nlevi = n_levels + 1
+    nlev_rad = n_levels
     nsoil = n_soil
     dtp = step_seconds
     n_tracers = size(tracer_names)
@@ -328,6 +335,44 @@ contains
     end if
   end subroutine ccpp_host_step
 
+  !> Add one field to the list the emission scheme and the dust scheme are given (standard name
+  !! catchem_emission_field_list). `data` is the provider's storage as (column, level), level 1 the surface,
+  !! columns in the order of the meteorology; it is not copied and must outlive the last step. `name` is the
+  !! name the emission configuration looks for, extemis_<category>_<field>.
+  subroutine ccpp_host_add_emission_field(name, data, failure)
+    character(len=*), intent(in) :: name
+    real(kind_phys), pointer, intent(in) :: data(:, :)
+    character(len=*), intent(out) :: failure
+
+    character(len=512) :: errmsg
+    integer :: errflg
+
+    failure = ''
+    if (.not. started) then
+      failure = 'ccpp_host_add_emission_field: no suite is started on this process'
+      return
+    end if
+    if (associated(data)) then
+      if (size(data, 1) /= ncols) then
+        write (failure, '(a,i0,a,i0,a)') 'ccpp_host_add_emission_field: '//trim(name)//' has ', size(data, 1), &
+          ' columns, the host has ', ncols, ' (a field covers the block of this process)'
+        return
+      end if
+      if (size(data, 2) /= 1 .and. size(data, 2) /= nlev) then
+        write (failure, '(a,i0,a,i0)') 'ccpp_host_add_emission_field: '//trim(name)//' has ', size(data, 2), &
+          ' levels; expected 1 or ', nlev
+        return
+      end if
+    end if
+    call catchem_emis_list_add(catchem_emis_fields, name, data, errmsg, errflg)
+    if (errflg /= 0) failure = 'ccpp_host_add_emission_field: '//trim(errmsg)
+  end subroutine ccpp_host_add_emission_field
+
+  !> Fields in the emission list.
+  integer function ccpp_host_emission_field_count() result(n)
+    n = catchem_emis_fields%nfields
+  end function ccpp_host_emission_field_count
+
   !> Stop the suite: the schemes' final phases, the constituent array, CATChem's context, the framework.
   subroutine ccpp_host_final(failure)
     character(len=*), intent(out) :: failure
@@ -356,6 +401,9 @@ contains
     call ccpp_final(ccpp_suite=trim(suite), errmsg=errmsg, errflg=errflg)
     if (errflg /= 0) failure = 'ccpp_final: '//trim(errmsg)
     deallocate (slot, to_constituent, groups)
+    ! The list held pointers only: the fields are their provider's.
+    if (allocated(catchem_emis_fields%fields)) deallocate (catchem_emis_fields%fields)
+    catchem_emis_fields%nfields = 0
   end subroutine ccpp_host_final
 
   pure function joined(names) result(text)

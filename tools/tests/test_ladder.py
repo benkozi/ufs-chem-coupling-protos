@@ -20,6 +20,13 @@ SIX = [
     "fd_extemis.yaml",
     "ufs.configure.atmaero_cece.IN",
 ]
+CCPP_CECE = [
+    "cece.yaml",
+    "CATChem_new_config.yml",
+    "CATChem_emission.yml",
+    "fd_extemis.yaml",
+    "ufs.configure.atm_cece_first.IN",
+]
 # The exact files of every rung's configuration set (issue #21).
 SET_FILES = {
     "met_catchem": [
@@ -40,7 +47,20 @@ SET_FILES = {
     "met_catchem_ccpp": ["CATChem_new_config.yml", "ufs.configure.atm.IN"],
     # CECE before the atmosphere, every export hosted by MET (issue #30, step 4)
     "cece_met_all": ["cece.yaml", "fd_extemis.yaml", "ufs.configure.atm_cece_first.IN"],
+    # CATChem through CCPP fed by CECE, no CHM (issue #30, step 7): no field mapping, the emission map stays
+    "cece_met_catchem_ccpp": CCPP_CECE,
+    "catchem_ccpp_cece_control": CCPP_CECE,
 }
+CCPP_ORDER = (
+    "extemis",
+    "seasalt",
+    "dust",
+    "wetdep",
+    "settling",
+    "drydep",
+    "so4chem",
+    "carbchem",
+)
 EIGHT = (
     "extemis",
     "seasalt",
@@ -120,7 +140,8 @@ def test_the_checked_in_ladder_is_these_rungs() -> None:
             # cmake/wm_config_set.cmake finds a rung's hard copy by this convention.
             assert rung.checked_in == Path("configs/wm") / name
     assert [n for n, r in ladder.rungs.items() if r.checked_in] == [
-        "catchem_cece_control"
+        "catchem_cece_control",
+        "catchem_ccpp_cece_control",
     ]
 
 
@@ -153,6 +174,8 @@ def test_the_pathways_of_every_rung() -> None:
             for p in ld.Ladder.from_yaml(LADDER).rung("met_catchem_ccpp").pathways
         },
         "cece_met_all": {},
+        "cece_met_catchem_ccpp": {"extemis": "ccpp", "seasalt": "ccpp"},
+        "catchem_ccpp_cece_control": dict.fromkeys(CCPP_ORDER, "ccpp"),
     }
     # the two comparison rungs name the production config's eight processes and run the same four
     for name in ("met_catchem_removal", "met_catchem_ccpp"):
@@ -279,6 +302,60 @@ def test_all_hosts_every_export() -> None:
         )
 
 
+def test_the_ccpp_rungs_fed_by_cece() -> None:
+    # issue 30, step 7: `ATM CECE` on the CECE-first driver, every export hosted (the emission scheme reads the
+    # host's list, which MET fills from its hosted imports), the emissions first in the suite
+    ladder = ld.Ladder.from_yaml(LADDER)
+    for name in ("cece_met_catchem_ccpp", "catchem_ccpp_cece_control"):
+        rung = ladder.rung(name)
+        assert rung.components == ["ATM", "CECE"], name
+        assert rung.driver == "atm_cece_first", name
+        assert rung.hosted_imports == "all", name
+        assert rung.ccpp_suite == name, name
+        assert rung.ccpp_processes[0] == "extemis", name
+        assert rung.process_pathway is ld.Pathway.CCPP, name
+    assert ladder.rung("catchem_ccpp_cece_control").ccpp_processes == list(CCPP_ORDER)
+    # the counterparts under the cap: the same inventories and, for the control set, the same base config
+    for ccpp, cap in (
+        ("cece_met_catchem_ccpp", "cece_met_catchem"),
+        ("catchem_ccpp_cece_control", "catchem_cece_control"),
+    ):
+        assert ladder.rung(ccpp).category_defaults == ladder.rung(cap).category_defaults
+        assert (
+            ladder.rung(ccpp).catchem_base_config
+            == ladder.rung(cap).catchem_base_config
+        )
+        assert {p for p in ladder.rung(ccpp).pathways if ladder.rung(ccpp).runs(p)} == {
+            p for p in ladder.rung(cap).pathways if ladder.rung(cap).runs(p)
+        }
+
+
+def test_emissions_through_ccpp_need_every_export_hosted() -> None:
+    # the scheme stops by name at a configured field the host's list lacks, and the list is the hosted imports
+    ccpp = {
+        "components": ["ATM", "CECE"],
+        "pathways": {"extemis": "ccpp", "seasalt": "ccpp"},
+        "ccpp_suite": "s",
+    }
+    assert ld.Rung.model_validate(rung_doc(**ccpp, hosted_imports="all")).runs(
+        "extemis"
+    )
+    for hosted in ([], ["anthro/SO2"]):
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="extemis on the ccpp pathway needs hosted_imports: all",
+        ):
+            ld.Rung.model_validate(rung_doc(**ccpp, hosted_imports=hosted))
+    with pytest.raises(pydantic.ValidationError, match="needs CECE in components"):
+        ld.Rung.model_validate(
+            rung_doc(
+                components=["ATM"],
+                pathways={"extemis": "ccpp", "seasalt": "ccpp"},
+                ccpp_suite="s",
+            )
+        )
+
+
 def test_fv3_like_is_mets_switch() -> None:
     # MET treats its coupler fields as UFSATM does; only cece_met_all asks for it without a suite
     ladder = ld.Ladder.from_yaml(LADDER)
@@ -378,17 +455,21 @@ def test_a_ccpp_rung_has_the_science_config_and_no_field_mapping() -> None:
         )
     )
     assert ld.set_files(rung, driver) == ["CATChem_new_config.yml", "t.IN"]
-    # with the emissions on, the emission map too (the CCPP emission scheme reads it)
+    # with the emissions on, the emission map too (the CCPP emission scheme reads it), and CECE's two files:
+    # the scheme's fields are CECE's exports
     emitting = ld.Rung.model_validate(
         rung_doc(
-            components=["ATM"],
+            components=["ATM", "CECE"],
             pathways={"seasalt": "ccpp", "extemis": "ccpp"},
             ccpp_suite="s",
+            hosted_imports="all",
         )
     )
     assert ld.set_files(emitting, driver) == [
+        "cece.yaml",
         "CATChem_new_config.yml",
         "CATChem_emission.yml",
+        "fd_extemis.yaml",
         "t.IN",
     ]
 

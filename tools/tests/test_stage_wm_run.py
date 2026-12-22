@@ -790,6 +790,54 @@ def test_the_late_provider_fault_runs_cece_after_phase1(
     )
 
 
+def test_the_ccpp_emission_rung_is_staged_with_its_suite_and_every_export_hosted(
+    analytic: dict[str, Path],
+) -> None:
+    # issue 30, step 7: CECE first, MET the CCPP host and the host of all 20 exports of the analytic set
+    assert sw.main(rung_argv(analytic, "cece_met_catchem_ccpp")) == 0
+    run = analytic["out"]
+    text = (run / "ufs.configure").read_text()
+    assert "EARTH_component_list: ATM CECE\n" in text
+    assert "    CECE\n    CECE -> ATM\n    ATM phase1\n    ATM phase2\n" in text
+    keys = prototype_keys(run)
+    assert keys["prototype"] == "cece_met_catchem_ccpp"
+    assert keys["ccpp_suite"] == "cece_met_catchem_ccpp"
+    rows = hosted_table(run)
+    assert len(rows) == 20
+    assert rows[0].split()[:3] == ["extemis_anthro_NO", "anthro", "NO"]
+    # the set's files and the species file CATChem's context reads; no field mapping (the cap's table)
+    for name in ("cece.yaml", "CATChem_new_config.yml", "CATChem_emission.yml"):
+        assert (run / name).is_file(), name
+    assert (run / "CATChem_species.yml").is_file()
+    assert not (run / "CATChem_field_mapping.yml").exists()
+    assert sw.main(rung_argv(analytic, "cece_met_catchem_ccpp", "--verify")) == 0
+
+
+def test_the_unhosted_import_fault_leaves_one_field_out_of_the_list(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    # the emission list's failure case: a field the emission configuration applies that MET does not host,
+    # so the list the scheme is given lacks it
+    args = rung_argv(analytic, "cece_met_catchem_ccpp", "--fault", "unhosted_import")
+    assert sw.main(args) == 0
+    rows = hosted_table(analytic["out"])
+    assert len(rows) == 19
+    assert "extemis_anthro_NO" not in {row.split()[0] for row in rows}
+    assert rows[0].split()[:3] == ["extemis_anthro_SO2", "anthro", "SO2"]
+    # only a rung whose emissions go through CCPP has a list
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert (
+            sw.main(
+                rung_argv(analytic, "cece_met_catchem", "--fault", "unhosted_import")
+            )
+            == 2
+        )
+    assert (
+        "fault unhosted_import needs a rung with extemis on the ccpp pathway"
+        in caplog.text
+    )
+
+
 def file_fed_ladder(root: Path) -> Path:
     """The ladder with met_catchem running extemis: without CECE that is CATChem's own readers (the file path)."""
     doc = yaml.safe_load((REPO_ROOT / "tools/defaults/ladder.yaml").read_text())
