@@ -12,7 +12,8 @@ add_executable(
   proto_manifest.F90
   proto_totals.F90
 )
-target_link_libraries(esmApp PRIVATE CATChem::cc_nuopc CECE::cece_nuopc_cap)
+# proto_ccpp (protos/ccpp): capgen's caps and CATChem's CCPP drivers, ahead of the CATChem archives they call.
+target_link_libraries(esmApp PRIVATE proto_ccpp CATChem::cc_nuopc CECE::cece_nuopc_cap)
 set_target_properties(
   esmApp
   PROPERTIES
@@ -36,6 +37,22 @@ set_tests_properties(
     FIXTURES_REQUIRED mockdata
     LABELS ci
     PASS_REGULAR_EXPRESSION "clock.n_levels=127"
+    TIMEOUT 120
+)
+
+# The CCPP suites this executable holds (suites are build inputs under capgen): the build suite of step 2,
+# with its one group. Printing them calls capgen's host cap, so the link carries the caps, CATChem's drivers
+# and the CATChem archives behind them.
+add_test(
+  NAME esmapp_lists_ccpp_suites
+  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:esmApp> --ccpp-suites
+)
+set_tests_properties(
+  esmapp_lists_ccpp_suites
+  PROPERTIES
+    LABELS ci
+    PASS_REGULAR_EXPRESSION "ccpp.suite=proto_ccpp_build groups=catchem1"
+    FAIL_REGULAR_EXPRESSION "${PROTOS_EXIT_SIGNAL_REGEX}"
     TIMEOUT 120
 )
 

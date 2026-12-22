@@ -1,0 +1,46 @@
+[ccpp-table-properties]
+  name = probe_state_t
+  type = ddt
+
+[ccpp-arg-table]
+  name = probe_state_t
+  type = ddt
+[ sfc ]
+  standard_name = probe_surface_field
+  long_name = the host's surface array
+  units = kg m-2 s-1
+  dimensions = (horizontal_dimension)
+  type = real
+  kind = kind_phys
+
+[ccpp-table-properties]
+  name = probe_host
+  type = host
+
+[ccpp-arg-table]
+  name = probe_host
+  type = host
+[ ncols ]
+  standard_name = horizontal_dimension
+  long_name = columns of the host
+  units = count
+  dimensions = ()
+  type = integer
+[ nlev ]
+  standard_name = vertical_layer_dimension
+  long_name = layers of the host
+  units = count
+  dimensions = ()
+  type = integer
+[ state ]
+  standard_name = probe_state
+  long_name = the host's state
+  units = none
+  dimensions = ()
+  type = probe_state_t
+[ emis_list ]
+  standard_name = emission_field_list
+  long_name = the list of fields the host filled
+  units = none
+  dimensions = ()
+  type = emis_list_t

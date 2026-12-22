@@ -45,6 +45,7 @@ set(
   CATCHEM_USE_SYSTEM_YAML_CPP
   CECE_ROOT
   CATCHEM_ROOT
+  PROTOS_CATCHEM_SOURCE_DIR
   EXTRA_FLAG
 )
 string(REPLACE ";" " " _reported_words "${_reported}")
@@ -204,6 +205,8 @@ expect(protos has "/build/cece]")
 expect(protos has "/build/catchem]")
 expect(protos lacks "CECE_ROOT=[/opt/cece]")
 expect(protos lacks "CATCHEM_ROOT=[/opt/catchem]")
+# The prototypes compile CATChem's CCPP drivers themselves (protos/ccpp), from the tree the superbuild built.
+expect(protos has "standin protos: PROTOS_CATCHEM_SOURCE_DIR=[${WORK}/src/catchem]")
 foreach(_tree IN ITEMS cece/build catchem/build protos)
   if(NOT EXISTS ${_build}/${_tree}/built.txt)
     message(FATAL_ERROR "superbuild standin: all: no tree at ${_build}/${_tree}")

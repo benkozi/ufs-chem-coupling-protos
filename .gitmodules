@@ -6,3 +6,7 @@
 	path = extern/CECE
 	url = https://github.com/benkozi/CECE.git
 	branch = feature/test-date-tokens
+[submodule "extern/ccpp-framework"]
+	path = extern/ccpp-framework
+	url = https://github.com/bbakernoaa/ccpp-framework.git
+	branch = feat/catchem_ccpp

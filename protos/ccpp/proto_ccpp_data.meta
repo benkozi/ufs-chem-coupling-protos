@@ -1,0 +1,319 @@
+[ccpp-table-properties]
+  name = proto_ccpp_data
+  type = host
+
+[ccpp-arg-table]
+  name = proto_ccpp_data
+  type = host
+[ ncols ]
+  standard_name = horizontal_dimension
+  long_name = columns of this PET (the DE-local block, flattened)
+  units = count
+  dimensions = ()
+  type = integer
+[ nlev ]
+  standard_name = vertical_layer_dimension
+  long_name = model layers
+  units = count
+  dimensions = ()
+  type = integer
+[ nlevi ]
+  standard_name = vertical_interface_dimension
+  long_name = layer interfaces (nlev + 1)
+  units = count
+  dimensions = ()
+  type = integer
+[ nsoil ]
+  standard_name = vertical_dimension_of_soil
+  long_name = soil layers
+  units = count
+  dimensions = ()
+  type = integer
+[ catchem_context_id ]
+  standard_name = catchem_context_id
+  long_name = handle of this PET's CATChem context
+  units = 1
+  dimensions = ()
+  type = integer | kind = c_int
+[ catchem_context_generation ]
+  standard_name = catchem_context_generation
+  long_name = generation of the context handle
+  units = 1
+  dimensions = ()
+  type = integer | kind = c_int64_t
+[ catchem_interval_id ]
+  standard_name = catchem_interval_id
+  long_name = count of coupling intervals since initialization
+  units = 1
+  dimensions = ()
+  type = integer | kind = c_int64_t
+[ catchem_interval_token ]
+  standard_name = catchem_interval_token
+  long_name = token of the open coupling interval
+  units = 1
+  dimensions = ()
+  type = integer | kind = c_int64_t
+[ catchem_process_subcycle ]
+  standard_name = catchem_process_subcycle
+  long_name = subcycle of the process group in this interval
+  units = 1
+  dimensions = ()
+  type = integer | kind = c_int
+[ catchem_coupling_site ]
+  standard_name = catchem_coupling_site
+  long_name = name of the place in the host's step that calls the group
+  units = none
+  dimensions = ()
+  type = character | kind = len=64
+[ catchem_duration_seconds ]
+  standard_name = catchem_duration_seconds
+  long_name = length of the coupling interval
+  units = s
+  dimensions = ()
+  type = real | kind = kind_phys
+[ catchem_year ]
+  standard_name = catchem_year
+  long_name = year at the start of the interval
+  units = 1
+  dimensions = ()
+  type = integer
+[ catchem_month ]
+  standard_name = catchem_month
+  long_name = month at the start of the interval
+  units = 1
+  dimensions = ()
+  type = integer
+[ catchem_day ]
+  standard_name = catchem_day
+  long_name = day of the month at the start of the interval
+  units = 1
+  dimensions = ()
+  type = integer
+[ catchem_day_of_year ]
+  standard_name = catchem_day_of_year
+  long_name = day of the year at the start of the interval
+  units = 1
+  dimensions = ()
+  type = integer
+[ catchem_hour ]
+  standard_name = catchem_hour
+  long_name = hour at the start of the interval
+  units = 1
+  dimensions = ()
+  type = integer
+[ catchem_minute ]
+  standard_name = catchem_minute
+  long_name = minute at the start of the interval
+  units = 1
+  dimensions = ()
+  type = integer
+[ catchem_second ]
+  standard_name = catchem_second
+  long_name = second at the start of the interval
+  units = 1
+  dimensions = ()
+  type = integer
+[ dtp ]
+  standard_name = timestep_for_physics
+  long_name = physics time step
+  units = s
+  dimensions = ()
+  type = real | kind = kind_phys
+[ prsl ]
+  standard_name = air_pressure
+  long_name = layer mean pressure
+  units = Pa
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  type = real | kind = kind_phys
+[ prsi ]
+  standard_name = air_pressure_at_interface
+  long_name = interface pressure
+  units = Pa
+  dimensions = (horizontal_dimension,vertical_interface_dimension)
+  type = real | kind = kind_phys
+[ tgrs ]
+  standard_name = air_temperature
+  long_name = layer mean temperature
+  units = K
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  type = real | kind = kind_phys
+[ sphum ]
+  standard_name = specific_humidity
+  long_name = specific humidity
+  units = kg kg-1
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  type = real | kind = kind_phys
+[ phii ]
+  standard_name = geopotential_at_interface
+  long_name = interface geopotential
+  units = m2 s-2
+  dimensions = (horizontal_dimension,vertical_interface_dimension)
+  type = real | kind = kind_phys
+[ cldf ]
+  standard_name = instantaneous_3d_cloud_fraction
+  long_name = cloud fraction
+  units = frac
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  type = real | kind = kind_phys
+[ pfi_lsan ]
+  standard_name = ice_flux_due_to_large_scale_precipitation
+  long_name = large-scale ice precipitation flux
+  units = kg m-2 s-1
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  type = real | kind = kind_phys
+[ pfl_lsan ]
+  standard_name = liquid_flux_due_to_large_scale_precipitation
+  long_name = large-scale liquid precipitation flux
+  units = kg m-2 s-1
+  dimensions = (horizontal_dimension,vertical_layer_dimension)
+  type = real | kind = kind_phys
+[ pgr ]
+  standard_name = surface_air_pressure
+  long_name = surface pressure
+  units = Pa
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ hpbl ]
+  standard_name = atmosphere_boundary_layer_thickness
+  long_name = boundary layer height
+  units = m
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ rain_cpl ]
+  standard_name = cumulative_lwe_thickness_of_precipitation_amount_for_coupling
+  long_name = total precipitation accumulated for coupling
+  units = m
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ rainc_cpl ]
+  standard_name = cumulative_lwe_thickness_of_convective_precipitation_amount_for_coupling
+  long_name = convective precipitation accumulated for coupling
+  units = m
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ xlat ]
+  standard_name = latitude
+  long_name = latitude
+  units = radian
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ xlon ]
+  standard_name = longitude
+  long_name = longitude
+  units = radian
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ xlat_d ]
+  standard_name = latitude_in_degree
+  long_name = latitude in degrees
+  units = degree_north
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ xlon_d ]
+  standard_name = longitude_in_degree
+  long_name = longitude in degrees
+  units = degree_east
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ landfrac ]
+  standard_name = land_area_fraction
+  long_name = land fraction of the cell
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ lakefrac ]
+  standard_name = lake_area_fraction
+  long_name = lake fraction of the cell
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ oceanfrac ]
+  standard_name = sea_area_fraction
+  long_name = sea fraction of the cell
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ fice ]
+  standard_name = sea_ice_area_fraction_of_sea_area_fraction
+  long_name = ice fraction of the sea part
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ sncovr ]
+  standard_name = surface_snow_area_fraction
+  long_name = snow cover
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ sncovr_lnd ]
+  standard_name = surface_snow_area_fraction_over_land
+  long_name = snow cover over land
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ tsfc ]
+  standard_name = surface_skin_temperature
+  long_name = skin temperature
+  units = K
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ ustar ]
+  standard_name = surface_friction_velocity
+  long_name = friction velocity
+  units = m s-1
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ zorl ]
+  standard_name = surface_roughness_length
+  long_name = roughness length
+  units = cm
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ dswsfc ]
+  standard_name = surface_downwelling_shortwave_flux
+  long_name = downwelling shortwave at the surface
+  units = W m-2
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ ushfsfci ]
+  standard_name = surface_upward_sensible_heat_flux_for_chemistry_coupling
+  long_name = upward sensible heat flux
+  units = W m-2
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ u10m ]
+  standard_name = x_wind_at_10m
+  long_name = zonal wind at 10 m
+  units = m s-1
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ v10m ]
+  standard_name = y_wind_at_10m
+  long_name = meridional wind at 10 m
+  units = m s-1
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ xlaixy ]
+  standard_name = leaf_area_index
+  long_name = leaf area index
+  units = none
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ wet1 ]
+  standard_name = normalized_soil_wetness
+  long_name = wetness of the top soil layer
+  units = frac
+  dimensions = (horizontal_dimension)
+  type = real | kind = kind_phys
+[ smc ]
+  standard_name = volume_fraction_of_condensed_water_in_soil
+  long_name = soil moisture
+  units = frac
+  dimensions = (horizontal_dimension,vertical_dimension_of_soil)
+  type = real | kind = kind_phys
+[ vtype ]
+  standard_name = vegetation_type_classification
+  long_name = vegetation class
+  units = index
+  dimensions = (horizontal_dimension)
+  type = integer

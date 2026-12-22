@@ -9,7 +9,9 @@
 #   cece     extern/CECE        -> ${CECE_ROOT}/build      ENABLE_ESMF on, its test stack off
 #   catchem  extern/CATChem     -> ${CATCHEM_ROOT}/build   the NUOPC cap, Kokkos on, MUSICA off, the installed
 #                                                          yaml-cpp, its test stack off; Unix Makefiles
-#   protos   the repository     -> <build>/protos          CECE_ROOT and CATCHEM_ROOT as above; after both
+#   protos   the repository     -> <build>/protos          CECE_ROOT and CATCHEM_ROOT as above, and CATChem's
+#                                                          source tree (its CCPP drivers are compiled by the
+#                                                          prototypes: protos/ccpp); after both
 # ${X_ROOT}/build is the layout cmake/cece_build_tree.cmake and cmake/catchem_build_tree.cmake read. The roots
 # default inside this build directory and are never taken from the environment.
 #
@@ -151,5 +153,7 @@ superbuild_project(
   SOURCE "${PROTOS_SOURCE_DIR}"
   BINARY "${CMAKE_BINARY_DIR}/protos"
   DEPENDS cece catchem
-  ARGS "-DCECE_ROOT:PATH=${CECE_ROOT}" "-DCATCHEM_ROOT:PATH=${CATCHEM_ROOT}" ${PROTOS_CMAKE_ARGS}
+  ARGS
+    "-DCECE_ROOT:PATH=${CECE_ROOT}" "-DCATCHEM_ROOT:PATH=${CATCHEM_ROOT}"
+    "-DPROTOS_CATCHEM_SOURCE_DIR:PATH=${PROTOS_CATCHEM_SOURCE_DIR}" ${PROTOS_CMAKE_ARGS}
 )

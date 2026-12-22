@@ -67,6 +67,8 @@ add_subdirectory(tests/grid_probe)
 # The ladder's generate, stage and run registrations (protos_rung_set, protos_rung_run).
 include(rung)
 add_subdirectory(tests/genconfigs)
+add_subdirectory(tests/ccpp_probe)
+add_subdirectory(protos/ccpp)
 add_subdirectory(protos/met_catchem)
 add_subdirectory(protos/cece_met)
 add_subdirectory(protos/cece_met_catchem)

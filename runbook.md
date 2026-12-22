@@ -112,6 +112,7 @@ On the Mac, outside the container: `uv sync --frozen`, `uv run pre-commit run --
 | --- | --- | --- | --- |
 | `extern/CATChem` | `https://github.com/benkozi/CATChem.git` (fork of `ufs-community/CATChem`) | `feature/cece-coupling-ccpp` since 2026-12-22 (section 25): `feature/cece-coupling-proto` (task 5, cut from upstream `develop` `b22dc16`; sections 11 and 14; upstream `develop` `af0232ea` merged in on 2026-11-24, section 18) at `9e8085c4`, with `bbakernoaa/CATChem@feat/catchem_ccpp` `a45a6478` merged in | `0eb52fe0` |
 | `extern/CECE` | `https://github.com/benkozi/CECE.git` (fork of `ufs-community/CECE`) | `feature/multi-tile-host-decomp` (task 4, cut from upstream `develop` `25f7209`; section 10; upstream `develop` `544ad82` merged in on 2026-11-24, section 18; the corner halo, section 19) | `a44f669` (`790154c` the corner halo and its tests, `a44f669` the harness registration and the docs page, on top of `a7dd236`) |
+| `extern/ccpp-framework` | `https://github.com/bbakernoaa/ccpp-framework.git` (fork of `NCAR/ccpp-framework`) | `feat/catchem_ccpp` (capgen; section 26) | `b992db8`, the commit CATChem's CCPP drivers were written against and bbakernoaa's weather-model branch builds with |
 
 `extern/CECE` carries `extern/helm` (NOAA-EMC/HELM, `5b7edff` since section 18) and `extern/yaml-cpp`; `extern/CATChem` carries `src/external/GOCART` and `src/external/musica` (unused with `CATCHEM_BUILD_MUSICA=OFF`).
 
@@ -482,7 +483,7 @@ docker compose run --rm ci sh -c 'uv run python -m tools.gen_configs --rung met_
 docker compose run --rm ci sh -c 'uv run python -m tools.gen_configs --rung met_catchem --manifest data/C96/manifest.yaml --out build/gen/met_catchem_C96 && uv run python -m tools.stage_wm_run --rung met_catchem --set build/gen/met_catchem_C96 --out build/protos/met_catchem/run_C96_np12 --manifest data/C96/manifest.yaml --pets 12 && cd build/protos/met_catchem/run_C96_np12 && mpirun -np 12 ../esmApp'
 ```
 
-`esmApp --dump-manifest data/C48/manifest.yaml` prints every manifest value the components read. On success PET 0 prints `met_catchem: completed 120 steps to 2021-03-23T06:00:00` (the CTest pass criterion); on failure the message and `ESMF_END_ABORT`, with the detail in `PET*.ESMF_LogFile` in the run directory. The driver logs the tile count, the per-tile decomposition and the one-DE-per-PET check; MET logs the advertised and realized counts, every export's `ShareStatusField`/`ShareStatusGeomObject` (DataInitialize) and a line every ten steps (surface temperature, pressure and the sea-salt maximum of the local DE).
+`esmApp --dump-manifest data/C48/manifest.yaml` prints every manifest value the components read. `esmApp --ccpp-suites` prints the CCPP suites compiled into the executable and their groups (section 26). On success PET 0 prints `met_catchem: completed 120 steps to 2021-03-23T06:00:00` (the CTest pass criterion); on failure the message and `ESMF_END_ABORT`, with the detail in `PET*.ESMF_LogFile` in the run directory. The driver logs the tile count, the per-tile decomposition and the one-DE-per-PET check; MET logs the advertised and realized counts, every export's `ShareStatusField`/`ShareStatusGeomObject` (DataInitialize) and a line every ten steps (surface temperature, pressure and the sea-salt maximum of the local DE).
 
 | Config key (the staged `ufs.configure`) | Meaning |
 | --- | --- |
@@ -508,6 +509,7 @@ PET counts must be multiples of 6 (one DE per PET on six tiles); otherwise `met_
 | Test | Label | What |
 | --- | --- | --- |
 | `met_catchem_manifest_dump` | `ci` | `esmApp --dump-manifest` on `data/C48/manifest.yaml`, expects `clock.n_levels=127` |
+| `esmapp_lists_ccpp_suites` | `ci` | `esmApp --ccpp-suites`, expects `ccpp.suite=proto_ccpp_build groups=catchem1` (section 26) |
 | `proto_met_catchem_bad_petcount` | `ci` | 4 ranks on a directory staged for 6 PETs, expects the PET-rule message |
 | `proto_met_catchem`, `proto_met_catchem_np12` | `ci` | C48, 6 and 12 PETs, 24 h in 120 steps, mosaic grid, diagnostics on; run directories `build/protos/met_catchem/run_C48_np{6,12}/` |
 | `proto_met_catchem_c96` | `c96` | C96, 12 PETs, `FIXTURES_REQUIRED mockdata_c96`; by hand only |
@@ -2030,3 +2032,118 @@ docker compose run --rm -T ci sh -c 'cmake -S /repo/superbuild -B /tmp/sb -DPROT
 - The CCPP drivers: `CATCHEM_BUILD_CCPP` stays off; they are first compiled in step 2, by the prototypes' own host library.
 - CATChem's own test suite (`CATCHEM_BUILD_TESTING=OFF`), the `c96`, `wm` and `profile` labels, and Gaea C7.
 - Nothing was pushed: `feature/cece-coupling-ccpp` exists only in this checkout's `extern/CATChem` until it is pushed to `benkozi/CATChem`, and a fresh clone cannot fetch the pinned commit before that.
+
+## 26. CATChem through CCPP, step 2: capgen in the build (issue #30, 2026-12-22)
+
+The prototypes' build now runs CCPP's capgen and compiles what it generates. `esmApp` links a host library, `proto_ccpp`, that holds the generated caps and CATChem's CCPP drivers. No run calls a scheme yet: that is step 3.
+
+| | |
+| --- | --- |
+| Framework | `extern/ccpp-framework`, `bbakernoaa/ccpp-framework@b992db8` (branch `feat/catchem_ccpp`), 5.3 MB. Only `capgen/` is used: three scripts and four runtime Fortran files |
+| CMake function | `protos_ccpp_capgen()` in `cmake/ccpp_capgen.cmake`: validator, capgen, then the source list from capgen's datatable; at configure time |
+| Host library | `proto_ccpp` (`protos/ccpp/`): the caps, capgen's runtime files, CATChem's drivers, `machine.F90`, the host table `proto_ccpp_data`, `proto_ccpp_host.F90` |
+| Suites | every `protos/ccpp/suites/suite_*.xml` is compiled in. One so far, `proto_ccpp_build` (group `catchem1`: `catchem_ccpp`, then `catchem_seasalt_driver` and `catchem_apply_tendency`) |
+| CATChem build | unchanged: `CATCHEM_BUILD_NUOPC=ON`, no `CATCHEM_BUILD_CCPP`. The host compiles the drivers, as UFSATM compiles `ccpp/physics` |
+
+### How capgen runs
+
+`protos_ccpp_capgen(HOST_NAME HOST_FILES SCHEME_FILES SUITES KINDS OUTPUT_ROOT OUT_SOURCES)` runs three scripts of `extern/ccpp-framework/capgen` with `find_package(Python3)`'s interpreter. They import the standard library only, so no uv environment is involved. Each stops the configure by name, with the script's output:
+
+1. `ccpp_validator.py` compares each metadata file with the `.F90` of the same name beside it. A control table has no source.
+2. `ccpp_capgen.py` writes the caps and `datatable.xml` to `OUTPUT_ROOT`. No transient flag (`--legacy-mode` and the like) is passed.
+3. `ccpp_datafile.py --capgen-files`, `--scheme-files` and `--dependencies` give the Fortran to compile: the caps, capgen's runtime files, the schemes the suites name, and the files those schemes' metadata lists as dependencies.
+
+The metadata and suite files are `CMAKE_CONFIGURE_DEPENDS`, so an edit regenerates at the next build. By hand, for the host library (the kinds are the ones CATChem's drivers use):
+
+```bash
+python3 extern/ccpp-framework/capgen/ccpp_capgen.py --host-name proto --host-files protos/ccpp/proto_ccpp_data.meta,protos/ccpp/proto_ccpp_driver.meta --scheme-files "$(ls extern/CATChem/drivers/ccpp/catchem_*.meta | paste -sd, -)" --suites protos/ccpp/suites/suite_proto_ccpp_build.xml --output-root /tmp/capgen --kind-type kind_phys=REAL64 --kind-type c_int=iso_c_binding:c_int --kind-type c_int64_t=iso_c_binding:c_int64_t
+```
+
+Two rules of this capgen that differ from the CCPP documentation's older examples, both met while writing the probe:
+
+- A scheme's dimensions are written with `horizontal_dimension`. `horizontal_loop_extent` as a dimension is refused, and as an argument's standard name it is not provided: the column count of a call is the argument with standard name `horizontal_dimension`, and the cap passes `ub - lb + 1` for it.
+- A scheme may take `horizontal_loop_begin` as an argument. The cap passes the host's `lb`. A scheme needs it to index a host variable the cap does not slice (a derived type, below).
+
+### The host library
+
+`protos/ccpp/CMakeLists.txt` gives capgen all 11 per-process scheme tables of `extern/CATChem/drivers/ccpp` (`catchem_*.meta`); only the schemes a suite names are compiled. `ccpp_catchem_interface.meta`, the single-scheme interface beside them, is left out: this capgen refuses its `finalize` phase.
+
+| File | What |
+| --- | --- |
+| `proto_ccpp_data.F90`, `.meta` | The host table: the 48 variables and four dimensions CATChem's schemes take from a host, by standard name. Arrays are pointers, null until step 3 associates them with MET's memory |
+| `proto_ccpp_driver.meta` | The control table (suite and group name, the column range, thread numbers, the error pair) |
+| `machine.F90` | `kind_phys`, which CATChem's drivers `use` from the host as every UFS scheme does |
+| `proto_ccpp_host.F90` | The host code. For now `ccpp_host_print_suites`, behind `esmApp --ccpp-suites` |
+| `suites/suite_*.xml` | The suites. A suite is a build input: adding a file adds the suite to every `esmApp` |
+
+CATChem's source tree is `PROTOS_CATCHEM_SOURCE_DIR`: `${CATCHEM_ROOT}/src` where the build tree has its source beside it (the image), else `extern/CATChem`. The superbuild passes the tree it built. It has to be the tree the CATChem build was made from, because the drivers are compiled against that build's modules (`catchem_api.mod`, `catchem_context_registry.mod`, `catchem_bridge_precision.mod`).
+
+`protos_ccpp_refuse_module_clash()` stops the configure when CATChem's or CECE's module directory already holds a module the host library compiles (`machine`, `ccpp_*`, `catchem_ccpp*`, the drivers). That is what a CATChem tree built with `CATCHEM_BUILD_CCPP=ON` or with its test stubs would hold.
+
+```bash
+esmApp --ccpp-suites
+```
+
+```text
+ccpp.n_suites=1
+ccpp.suite=proto_ccpp_build groups=catchem1
+```
+
+### The pointer probe
+
+`tests/ccpp_probe` answers with a compiled run the question the refinement could only answer from generated source: does a scheme behind capgen's caps get the host's memory, or a copy? It needs no ESMF, MPI or CATChem.
+
+- The host's surface array is a pointer component of a host derived type (`state%sfc`), the shape of the GFS physics types.
+- A second array reaches the scheme through a list type that the scheme defines and the host fills (`emis_list_t`, with an allocatable array of fields that each hold a pointer): the shape planned for the emission fields in step 6.
+- The scheme adds the list's field to the surface array and records the address of the first element of each. The host compares the values and the addresses with its own arrays', for a call over all six columns and a call over columns 3 to 5.
+
+Result: both are the host's memory, and the call over a range gets a section that starts at the host's column 3. The cap passes `state%sfc(lb:ub)` and the list whole, so a scheme offsets into a list's fields by `horizontal_loop_begin`.
+
+### Tests
+
+All in the `ci` label.
+
+| Test | What |
+| --- | --- |
+| `ccpp_probe_shares_host_memory` | the probe: values and addresses match for both calls |
+| `ccpp_probe_refuses_a_copy` | failure case: the host points the scheme at a copy; the probe reports `the scheme did not write the host's array` |
+| `ccpp_probe_refuses_an_unknown_suite` | failure case: a suite that was not a build input is refused by the generated cap, by name |
+| `ccpp_capgen_probe` | `cmake/ccpp_capgen.cmake` in a fresh configure without a compiler: the source list holds the caps, the runtime files and the scheme, and every entry exists |
+| `ccpp_capgen_missing_host_variable` | failure case: the host table lacks a variable the scheme takes; capgen refuses |
+| `ccpp_capgen_metadata_not_the_source` | failure case: metadata with an argument the source lacks; the validator refuses before capgen runs |
+| `ccpp_capgen_no_framework` | failure case: no `capgen/` at `PROTOS_CCPP_FRAMEWORK_DIR`; the message names the submodule command |
+| `ccpp_capgen_no_suite` | failure case: a call without `SUITES` |
+| `ccpp_capgen_module_clash` | failure case: a module directory holding `machine.mod` is refused, one without is not |
+| `esmapp_lists_ccpp_suites` | `esmApp --ccpp-suites` prints the build suite and its group, so the link carries the caps, CATChem's drivers and the CATChem archives behind them |
+| `superbuild_*` (existing) | the superbuild's stand-in now also expects `PROTOS_CATCHEM_SOURCE_DIR` at the prototypes' configure |
+
+The failure-case inputs of `ccpp_capgen_missing_host_variable` and `ccpp_capgen_metadata_not_the_source` are derived from the probe's own files when the stand-in configures, so they follow the probe.
+
+### Compiling locally before a cloud run
+
+Compiling works in the local image under Rosetta, and the probe and `esmApp --ccpp-suites` run there too (they read no NetCDF). The repository is mounted read-only and the build tree lives in a volume:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD":/repo:ro -v protos-step2-build:/build ufs-chem-coupling-protos:dev bash -c 'cmake -S /repo -B /build/protos && cmake --build /build/protos -j8 --target ccpp_probe proto_ccpp esmApp && cd /build/protos && ctest -R "ccpp|superbuild"'
+```
+
+The image has to hold the pinned CATChem (`tools/ci.sh build` after a pin move), because the drivers are compiled against `/opt/catchem/build`.
+
+### Measured (2026-12-22)
+
+| Check | Result |
+| --- | --- |
+| the six stand-in cases, this Mac (CMake 4.3.3, Python 3.13.9) | one passes with 11 sources, five stop with their named message |
+| configure, then targets `ccpp_probe`, `proto_ccpp`, `esmApp` in the local image (GCC 13, Python 3.12.3, Rosetta) | built and linked, no error. capgen: 11 cap and runtime files, 3 scheme sources, 3 dependencies for the host library; 10 and 1 for the probe |
+| `ctest -R "ccpp|superbuild"` in the local image | 13 of 13 |
+| module names across `/opt/catchem/build/include`, `/opt/cece/build/modules`, `protos/ccpp/mod` and `protos/met_catchem/mod` | no name twice. One executable is kept; a second is not needed |
+| `ccpp_validator.py` on all 11 scheme tables and the host table | exit 0, with 38 warnings of one kind: an optional Fortran argument of a driver that its metadata does not list, so the cap never passes it (`gvf`, `lai`, `z0` and others of `catchem_seasalt_driver_run`, for example). CATChem's to settle, recorded here because step 3 decides which optional inputs the processes get |
+| `tools/ci.sh test ci` on the cloud builder | **89 of 89 in 406.3 s**: the 79 of section 25 and the ten new tests, no existing test edited. ctest times: `proto_met_catchem` 48.0 s, `proto_cece_met` 12.6 s, `proto_cece_met_catchem` 91.3 s |
+| `uv run pytest tools/tests` (this Mac) | 373 passed |
+
+### Not run
+
+- No scheme is called by a run: the lifecycle (`ccpp_register` through `ccpp_final`), the constituents and the meteorology pointers are step 3. `esmApp --ccpp-suites` proves the link, not the science.
+- An Intel build. `b992db8` is pinned for its kinds fix under Intel, and only GCC 13 compiled this.
+- The `c96`, `wm` and `profile` labels and Gaea C7. ufs-chem-assay's adapter has to initialize the new submodule before it builds the prototypes.
+- Nothing was pushed (section 25's note on `feature/cece-coupling-ccpp` still holds).

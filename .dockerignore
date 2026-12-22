@@ -1,4 +1,4 @@
-# The build context carries the prototype sources and the two submodule trees (~70 MB);
+# The build context carries the prototype sources and the three submodule trees (~75 MB);
 # never the git metadata, build trees, virtualenvs, data caches or design records.
 .git
 **/.git

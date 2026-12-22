@@ -2,6 +2,7 @@
 !!
 !!   esmApp [ufs.configure]              run (the config defaults to ./ufs.configure, what tools/stage_wm_run.py stages)
 !!   esmApp --dump-manifest <manifest>   print every manifest value the components read, then exit
+!!   esmApp --ccpp-suites                print the CCPP suites compiled into this executable and their groups, then exit
 !!
 !! The field dictionary named in the config is loaded before the driver exists; on success PET 0 prints
 !! "<prototype>: completed <n> steps to <stop time>", on failure the error, then a normal finalize and a
@@ -11,6 +12,7 @@ program esmApp
   use NUOPC
   use proto_driver, only: driver_SS => SetServices
   use proto_manifest, only: proto_manifest_type, manifest_read, manifest_print
+  use proto_ccpp_host, only: ccpp_host_print_suites
   implicit none
 
   type(ESMF_GridComp) :: driver
@@ -41,6 +43,12 @@ program esmApp
       call manifest_read(trim(arg), m, rc)
       call check(rc, "reading manifest "//trim(arg), __LINE__)
       if (local_pet == 0) call manifest_print(m, 6)
+      call ESMF_Finalize(rc=rc)
+      stop
+    end if
+    if (trim(arg) == "--ccpp-suites") then
+      if (local_pet == 0) call ccpp_host_print_suites(6, failure)
+      if (len_trim(failure) > 0) call stop_with(trim(failure))
       call ESMF_Finalize(rc=rc)
       stop
     end if

@@ -1,0 +1,65 @@
+[ccpp-table-properties]
+  name = emis_list_t
+  type = ddt
+
+[ccpp-arg-table]
+  name = emis_list_t
+  type = ddt
+[ nfields ]
+  standard_name = number_of_emission_fields
+  long_name = fields in the list
+  units = count
+  dimensions = ()
+  type = integer
+
+[ccpp-table-properties]
+  name = emis_probe
+  type = scheme
+
+[ccpp-arg-table]
+  name = emis_probe_run
+  type = scheme
+[ ncol ]
+  standard_name = horizontal_dimension
+  long_name = columns in this call
+  units = count
+  dimensions = ()
+  type = integer
+  intent = in
+[ lb ]
+  standard_name = horizontal_loop_begin
+  long_name = the host's index of this call's first column
+  units = index
+  dimensions = ()
+  type = integer
+  intent = in
+[ sfc ]
+  standard_name = probe_surface_field
+  long_name = the host's surface array
+  units = kg m-2 s-1
+  dimensions = (horizontal_dimension)
+  type = real
+  kind = kind_phys
+  intent = inout
+[ emis ]
+  standard_name = emission_field_list
+  long_name = the list of fields the host filled
+  units = none
+  dimensions = ()
+  type = emis_list_t
+  intent = in
+[ errmsg ]
+  standard_name = ccpp_error_message
+  long_name = error message for CCPP error handling
+  units = none
+  dimensions = ()
+  type = character
+  kind = len=512
+  intent = out
+[ errflg ]
+  standard_name = ccpp_error_code
+  long_name = error flag for CCPP error handling
+  units = 1
+  dimensions = ()
+  type = integer
+  intent = out
