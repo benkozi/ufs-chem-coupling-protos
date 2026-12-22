@@ -1,56 +1,62 @@
 # Prototype cece_met_catchem: CECE, MET and CATChem under one driver on the configuration tools/gen_configs.py
-# writes from the manifest (task 6). The executable is protos/met_catchem's esmApp; the configs are the
-# generated sets under build/gen/<res> (fixtures genconfigs, genconfigs_c96, genconfigs_np12 in
-# tests/genconfigs); this directory registers the runs and their checks. See runbook.md section 12.
-
-find_program(UV_EXECUTABLE uv REQUIRED)
+# writes from the manifest (task 6); the ladder's rungs `cece_met_catchem`, `cece_met_catchem_realistic` and
+# `catchem_cece_control`. The executable is protos/met_catchem's esmApp; the configuration sets are the
+# generated ones under build/gen/<res> (fixtures genconfigs, genconfigs_c96, genconfigs_unconnected,
+# genconfigs_realistic in tests/genconfigs) and the checked-in configs/wm/catchem_cece_control; every run is
+# made from a directory staged from one (cmake/rung.cmake). See runbook.md sections 12 and 24.
 
 set(_log_check ${PROJECT_SOURCE_DIR}/tests/log_check.cmake)
 
 # A run's memory ceiling, appended to its spec as log_check's `below` on the driver's end-of-run line of every
 # PET. <ceiling KB> is the image's; cmake/memory_ceiling.cmake adds PROTOS_MEMORY_CEILING_HEADROOM_KB to it
 # (0 unless a build sets it: Gaea C7 does, runbook section 20).
+# The end-of-run line holds what is resident when the run ends. The driver's peak line (VmHWM, the most the
+# process ever held) is required next to it, so a run's transient peak is in every PET log; it has no ceiling
+# yet (CECE#202 sets one from the measured value).
 function(memory_ceiling_directive spec ceiling_kb driver)
   protos_memory_ceiling(_ceiling ${ceiling_kb})
   file(
     APPEND ${spec}
     "below ${_ceiling} ${driver}: memory per PET max virt [0-9]+ KB phys ([0-9]+) KB \\(at end\\)\n"
+    "require ${driver}: memory peak per PET max phys [0-9]+ KB \\(at end\\)\n"
   )
 endfunction()
 
-# A prototype run: <ranks> PETs on the generated <res> set in its own run directory; <steps> is the pass
-# criterion printed by esmApp.
-function(cece_met_catchem_run name res ranks steps fixtures label timeout)
-  set(_run_dir ${CMAKE_CURRENT_BINARY_DIR}/run_${res}_np${ranks})
-  file(MAKE_DIRECTORY ${_run_dir})
-  add_test(
+# A prototype run: <pets> PETs in a run directory staged from the generated set gen/<set>; <steps> is the pass
+# criterion printed by esmApp. PASS and RUNG replace the defaults; other extra arguments go to protos_rung_run
+# (FAIL, TEE). The data directory is the set's name (C48, C96, C48_realistic) unless RESOLUTION names it.
+function(cece_met_catchem_run name set run_dir pets steps fixtures label timeout)
+  cmake_parse_arguments(_opt "" "PASS;RUNG;RESOLUTION" "" ${ARGN})
+  if(NOT _opt_PASS)
+    set(_opt_PASS "cece_met_catchem: completed ${steps} steps")
+  endif()
+  if(NOT _opt_RUNG)
+    set(_opt_RUNG cece_met_catchem)
+  endif()
+  if(NOT _opt_RESOLUTION)
+    set(_opt_RESOLUTION ${set})
+  endif()
+  protos_rung_run(
     NAME ${name}
-    COMMAND
-      ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks} ${MPIEXEC_PREFLAGS}
-      $<TARGET_FILE:esmApp> ${PROJECT_BINARY_DIR}/gen/${res}/esm.configure
-    WORKING_DIRECTORY ${_run_dir}
-  )
-  set_tests_properties(
-    ${name}
-    PROPERTIES
-      FIXTURES_REQUIRED "${fixtures}"
-      LABELS ${label}
-      PASS_REGULAR_EXPRESSION "cece_met_catchem: completed ${steps} steps"
-      TIMEOUT ${timeout}
+    RUNG ${_opt_RUNG}
+    SET ${PROJECT_BINARY_DIR}/gen/${set}
+    RESOLUTION ${_opt_RESOLUTION}
+    RUN_DIR ${CMAKE_CURRENT_BINARY_DIR}/${run_dir}
+    PETS ${pets}
+    PASS "${_opt_PASS}"
+    FIXTURES ${fixtures}
+    LABELS ${label}
+    TIMEOUT ${timeout}
+    ${_opt_UNPARSED_ARGUMENTS}
   )
 endfunction()
 
-cece_met_catchem_run(proto_cece_met_catchem C48 6 120 "mockdata;genconfigs" ci 300)
+cece_met_catchem_run(cece_met_catchem C48 run_C48_np6 6 120 "mockdata;genconfigs" ci 300)
 # CECE takes its Kokkos thread count from the PEs ESMF gives each PET, not from the environment: the run
 # is made with OMP_NUM_THREADS unset, which used to give every PET all the node's cores (575 s instead of
 # about a minute); the timeout catches that regression and log_cece_met_catchem the cap's line.
-set_tests_properties(
-  proto_cece_met_catchem
-  PROPERTIES
-    FIXTURES_SETUP cece_met_catchem_run
-    ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
-)
-cece_met_catchem_run(proto_cece_met_catchem_c96 C96 6 120 "mockdata_c96;genconfigs_c96" c96 7200)
+set_tests_properties(proto_cece_met_catchem PROPERTIES ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:")
+cece_met_catchem_run(cece_met_catchem_c96 C96 run_C96_np6 6 120 "mockdata_c96;genconfigs_c96" c96 7200)
 
 set(_run_c48 ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np6)
 
@@ -80,6 +86,7 @@ require catchem_emis_update: Emission data updated
 forbid CATChem: emission open category=
 forbid AQMIO: open iomode=read path=
 require MET: hosted import extemis_anthro_SO2 ShareStatusField=shared
+require driver: run sequence line "CECE -> ATM" added before "ATM phase2" \(1 hosted import\(s\)\)
 require \[Cap\] grid source: host field ATM/inst_tracer_mass_frac \(tileCount=6, local DE [0-5] of tile [1-6]\)
 require \[Cap\] Host grid block: .* \(48x48\), corners 49x49
 forbid \[Cap\] Parent grid:
@@ -164,24 +171,15 @@ set_tests_properties(
 # --cece-omit) under source: nuopc_import. CATChem's InitializeP2 refuses it on every PET, so esmApp ends
 # through its collective finalize with the Initialize failure on stdout; the named error is in the PET logs.
 set(_run_unconnected ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np6_unconnected)
-file(MAKE_DIRECTORY ${_run_unconnected})
-add_test(
-  NAME proto_cece_met_catchem_unconnected_fails
-  COMMAND
-    ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 6 ${MPIEXEC_PREFLAGS}
-    $<TARGET_FILE:esmApp> ${PROJECT_BINARY_DIR}/gen/C48_unconnected/esm.configure
-  WORKING_DIRECTORY ${_run_unconnected}
+cece_met_catchem_run(
+  cece_met_catchem_unconnected_fails C48_unconnected run_C48_np6_unconnected 6 120 "mockdata;genconfigs_unconnected" ci 300
+  RESOLUTION C48
+  PASS "cece_met_catchem: Initialize( \\(user\\))? failed"
+  FAIL "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps|${PROTOS_EXIT_SIGNAL_REGEX}"
 )
 set_tests_properties(
   proto_cece_met_catchem_unconnected_fails
-  PROPERTIES
-    FIXTURES_REQUIRED "mockdata;genconfigs_unconnected"
-    FIXTURES_SETUP cece_met_catchem_unconnected_run
-    LABELS ci
-    ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
-    PASS_REGULAR_EXPRESSION "cece_met_catchem: Initialize( \\(user\\))? failed"
-    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps"
-    TIMEOUT 300
+  PROPERTIES ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
 )
 file(
   WRITE ${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_catchem_unconnected.spec
@@ -200,7 +198,7 @@ add_test(
 )
 set_tests_properties(
   log_cece_met_catchem_unconnected
-  PROPERTIES FIXTURES_REQUIRED cece_met_catchem_unconnected_run LABELS ci TIMEOUT 120
+  PROPERTIES FIXTURES_REQUIRED cece_met_catchem_unconnected_fails_run LABELS ci TIMEOUT 120
 )
 
 # Emissions accumulate in the host tracer field: MET's hourly area-weighted so2 sum grows from zero.
@@ -248,22 +246,10 @@ set_tests_properties(
 # 12 PETs (1 x 2 DEs per tile): the three-component run on a layout where half the DEs do not own their whole
 # corner ring and CECE's cap closes it with the corner halo (CECE issue 163). Until that existed the driver
 # refused the layout and this test asserted the refusal.
-file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np12)
-add_test(
-  NAME proto_cece_met_catchem_np12
-  COMMAND
-    ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 12 ${MPIEXEC_PREFLAGS}
-    $<TARGET_FILE:esmApp> ${PROJECT_BINARY_DIR}/gen/C48_np12/esm.configure
-  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np12
-)
-set_tests_properties(
-  proto_cece_met_catchem_np12
-  PROPERTIES
-    FIXTURES_REQUIRED "mockdata;genconfigs_np12"
-    LABELS ci
-    PASS_REGULAR_EXPRESSION "cece_met_catchem: completed 120 steps"
-    FAIL_REGULAR_EXPRESSION "MPI_ABORT|ORTE_ERROR_LOG"
-    TIMEOUT 600
+# The set is the 6-PET run's: the PET count is a staging option.
+cece_met_catchem_run(
+  cece_met_catchem_np12 C48 run_C48_np12 12 120 "mockdata;genconfigs" ci 600
+  FAIL "MPI_ABORT|ORTE_ERROR_LOG|${PROTOS_EXIT_SIGNAL_REGEX}"
 )
 
 # Profiling (label `profile`, never `ci`; runbook section 13): the C48 run with ESMF's profiler, whose
@@ -277,29 +263,15 @@ find_library(
   HINTS /opt/kokkos-tools/lib $ENV{KOKKOS_TOOLS_ROOT}/lib
 )
 set(_run_profile ${CMAKE_CURRENT_BINARY_DIR}/run_C48_np6_profile)
-file(MAKE_DIRECTORY ${_run_profile})
 set(_profile_env "ESMF_RUNTIME_PROFILE=ON;ESMF_RUNTIME_PROFILE_OUTPUT=SUMMARY")
 if(KOKKOS_TOOLS_SPACE_TIME_STACK)
   list(APPEND _profile_env "KOKKOS_TOOLS_LIBS=${KOKKOS_TOOLS_SPACE_TIME_STACK}")
 endif()
-add_test(
-  NAME proto_cece_met_catchem_profile
-  COMMAND
-    bash -c "set -o pipefail; \"$0\" \"$@\" 2>&1 | tee kokkos_stdout.txt" ${MPIEXEC_EXECUTABLE}
-    ${MPIEXEC_NUMPROC_FLAG} 6 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:esmApp>
-    ${PROJECT_BINARY_DIR}/gen/C48/esm.configure
-  WORKING_DIRECTORY ${_run_profile}
+cece_met_catchem_run(
+  cece_met_catchem_profile C48 run_C48_np6_profile 6 120 "mockdata;genconfigs" profile 600
+  TEE kokkos_stdout.txt
 )
-set_tests_properties(
-  proto_cece_met_catchem_profile
-  PROPERTIES
-    FIXTURES_REQUIRED "mockdata;genconfigs"
-    FIXTURES_SETUP cece_met_catchem_profile_run
-    LABELS profile
-    ENVIRONMENT "${_profile_env}"
-    PASS_REGULAR_EXPRESSION "cece_met_catchem: completed 120 steps"
-    TIMEOUT 600
-)
+set_tests_properties(proto_cece_met_catchem_profile PROPERTIES ENVIRONMENT "${_profile_env}")
 
 file(
   WRITE ${CMAKE_CURRENT_BINARY_DIR}/profile_esmf_cece_met_catchem.spec
@@ -362,24 +334,14 @@ set_tests_properties(
 # timing check reads that file.
 if(EXISTS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest_realistic.yaml)
   set(_run_realistic ${CMAKE_CURRENT_BINARY_DIR}/run_C48_realistic_np6)
-  file(MAKE_DIRECTORY ${_run_realistic})
-  add_test(
-    NAME proto_cece_met_catchem_realistic
-    COMMAND
-      bash -c "set -o pipefail; \"$0\" \"$@\" 2>&1 | tee cece_stdout.txt" ${MPIEXEC_EXECUTABLE}
-      ${MPIEXEC_NUMPROC_FLAG} 6 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:esmApp>
-      ${PROJECT_BINARY_DIR}/gen/C48_realistic/esm.configure
-    WORKING_DIRECTORY ${_run_realistic}
+  cece_met_catchem_run(
+    cece_met_catchem_realistic C48_realistic run_C48_realistic_np6 6 120 "mockdata_realistic;genconfigs_realistic" ci 600
+    RUNG cece_met_catchem_realistic
+    TEE cece_stdout.txt
   )
   set_tests_properties(
     proto_cece_met_catchem_realistic
-    PROPERTIES
-      FIXTURES_REQUIRED "mockdata_realistic;genconfigs_realistic"
-      FIXTURES_SETUP cece_met_catchem_realistic_run
-      LABELS ci
-      ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
-      PASS_REGULAR_EXPRESSION "cece_met_catchem: completed 120 steps"
-      TIMEOUT 600
+    PROPERTIES ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
   )
 
   # The PET-log evidence: every one of the 33 imports connected, bound and reference-shared, every one of the 18
@@ -420,6 +382,7 @@ forbid CATChem: emission open category=
 forbid AQMIO: open iomode=read path=
 require MET: hosted import extemis_anthro1_SO2 ShareStatusField=shared
 require MET: hosted import extemis_dust_sep ShareStatusField=shared
+require driver: run sequence line "CECE -> ATM" added before "ATM phase2" \(2 hosted import\(s\)\)
 forbid Unrecognized emission field units
 forbid Unrecognized vertical_dist option
 forbid DRIVER FATAL
@@ -446,29 +409,37 @@ require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
   )
 
   # Stream timing, on CECE's per-step slice lines (logged when a stream's bracket changes), following CATChem's
-  # time_interpolation per category. Held (none -> tintalgo nearest): the CEDS window is read as record 2 (22
-  # March) at 06Z and as record 3 (23 March) from midnight on, never blended, which is what the production run
-  # opened; GMI is read as its March record. Blended (linear): CECE's time_label 'auto' centres a day-spaced
-  # record on its day (the MAPL/CATChem 12Z knots), so the QFED and MEGAN windows blend records 1 and 2 at 06Z
-  # and 2 and 3 from 12:12 on; the 2010 HTAP, 2011 DMS and 2022 FENGSHA climatologies are read by year wrap
-  # ("decoded axis", never the arithmetic fallback). The soil file, which now carries a 12-record time axis and
-  # a time-bearing sibling as the real one does, serves its timeless variables as one record.
+  # time_interpolation per category. The daily series are date-token patterns (ufs-community/CECE#205) over the
+  # files Ursa's ExtData holds: 22, 23 and 24 March, none for the 21st. Each daily file has one record, so CECE
+  # joins it with a neighbour's to place the step; time_label 'auto' centres a day-spaced record on its day (the
+  # MAPL/CATChem 12Z knots). Held (none -> tintalgo nearest): CEDS is the 22 March file's record at 06Z and the
+  # 23 March file's from midnight on, never blended, which is what the production run opened; GMI is read as its
+  # March record. Blended (linear): before the first knot (22 March 12Z) there is no earlier file, CECE says so
+  # once per stream and taxmode 'extend' holds the 22 March record; from 12:12 on QFED and MEGAN blend the 22
+  # and 23 March files. The 2010 HTAP, 2011 DMS and 2022 FENGSHA climatologies are read by year wrap ("decoded
+  # axis", never the arithmetic fallback). The soil file, which carries a 12-record time axis and a time-bearing
+  # sibling as the real one does, serves its timeless variables as one record.
   file(
     WRITE ${CMAKE_CURRENT_BINARY_DIR}/timing_cece_met_catchem_realistic.spec
     [=[
-require \[DRIVER\] Reading time slice 2/4 from '.*streams/CEDS\.2019\.emis\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-22T06:00:00
-require \[DRIVER\] Reading time slice 3/4 from '.*streams/CEDS\.2019\.emis\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-23T00:00:00
-forbid \[DRIVER\] Interpolating time slices .*streams/CEDS\.2019\.emis\.nc'
-require \[DRIVER\] Interpolating time slices 1 & 2/4 \(w=0\.75[0-9]*\) from '.*streams/qfed2\.emis_so2\.006\.nc4' for field 'fire_biomass' \(decoded axis, .*time=2021-03-22T06:00:00
-require \[DRIVER\] Interpolating time slices 2 & 3/4 .*streams/qfed2\.emis_so2\.006\.nc4' for field 'fire_biomass' \(decoded axis, .*time=2021-03-22T12:12:00
-require \[DRIVER\] Interpolating time slices 2 & 3/4 .*streams/MEGAN\.OFFLINE\.BIOVOC\.emis\.nc' for field 'bio_isoprene' \(decoded axis
-require \[DRIVER\] Interpolating time slices 3 & 4/12 .*htap-v2\.2\.emis_so2\.aviation_lto.*' for field 'so2_aviation_lto_so2_aviation' \(decoded axis
-require \[DRIVER\] Interpolating time slices 3 & 4/12 .*DMSclim_sfcconcentration.*' for field 'dms_conc' \(decoded axis
-require \[DRIVER\] Interpolating time slices 3 & 4/12 .*FENGSHA_New_Method_NESDISv1\.1_9km\.nc' for field 'fengsha_PC' \(decoded axis
-require \[DRIVER\] Reading time slice 4/14 from '.*A2_ACCMIP_gmic_MERRA.*' for field 'gmi_oh' \(decoded axis
+require \[DRIVER\] Reading time slice 1 from '.*ExtData/CEDS/v2019/2021/CEDS\.2019\.emis\.20210322\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-22T06:00:00
+require \[DRIVER\] Reading time slice 1 from '.*ExtData/CEDS/v2019/2021/CEDS\.2019\.emis\.20210323\.nc' for field 'anthro1_SO2' \(decoded axis, time=2021-03-23T00:00:00
+forbid \[DRIVER\] Interpolating time slices .*CEDS\.2019\.emis\.
+require \[DRIVER\] Reading time slice 1 from '.*ExtData/QFED/2021/03/qfed2\.emis_so2\.006\.20210322\.nc4' for field 'fire_biomass' \(decoded axis, time=2021-03-22T06:00:00
+require \[DRIVER\] Interpolating time slices 1 & 1 \(w=0\.008[0-9]*\) from '.*qfed2\.emis_so2\.006\.20210322\.nc4' and '.*qfed2\.emis_so2\.006\.20210323\.nc4' for field 'fire_biomass' \(decoded axis, .*time=2021-03-22T12:12:00
+require \[DRIVER\] Reading time slice 1 from '.*MEGAN\.OFFLINE\.BIOVOC\.2021\.emis\.20210322\.nc' for field 'bio_isoprene' \(decoded axis, time=2021-03-22T06:00:00
+require \[DRIVER\] Interpolating time slices 1 & 1 \(w=0\.008[0-9]*\) from '.*MEGAN\.OFFLINE\.BIOVOC\.2021\.emis\.20210322\.nc' and '.*MEGAN\.OFFLINE\.BIOVOC\.2021\.emis\.20210323\.nc' for field 'bio_isoprene' \(decoded axis, .*time=2021-03-22T12:12:00
+require \[DRIVER\] stream 'fire': no file for 2021-03-21T.* after expanding '.*qfed2\.emis_so2\.006\.%y4%m2%d2\.nc4' .*alone with taxmode 'extend'
+require \[DRIVER\] stream 'bio': no file for 2021-03-21T.* after expanding '.*MEGAN\.OFFLINE\.BIOVOC\.%y4\.emis\.%y4%m2%d2\.nc' .*alone with taxmode 'extend'
+forbid \[DRIVER\] .*no file for 2021-03-2[2-4]
+forbid gen/C48_realistic/streams/
+require \[DRIVER\] Interpolating time slices 3 & 4 .*htap-v2\.2\.emis_so2\.aviation_lto.*' for field 'so2_aviation_lto_so2_aviation' \(decoded axis
+require \[DRIVER\] Interpolating time slices 3 & 4 .*DMSclim_sfcconcentration.*' for field 'dms_conc' \(decoded axis
+require \[DRIVER\] Interpolating time slices 3 & 4 .*FENGSHA_New_Method_NESDISv1\.1_9km\.nc' for field 'fengsha_PC' \(decoded axis
+require \[DRIVER\] Reading time slice 4 from '.*A2_ACCMIP_gmic_MERRA.*' for field 'gmi_oh' \(decoded axis
 forbid \[DRIVER\] Interpolating time slices .*A2_ACCMIP_gmic_MERRA
-require \[DRIVER\] Reading time slice 1/1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_clayfrac' \(single record
-require \[DRIVER\] Reading time slice 1/1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_sep' \(single record
+require \[DRIVER\] Reading time slice 1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_clayfrac' \(single record
+require \[DRIVER\] Reading time slice 1 from '.*FENGSHA_2022_NESDIS_inputs_10km_v3\.2\.nc' for field 'dust_sep' \(single record
 forbid degraded arithmetic
 forbid outside the coverage
 forbid DRIVER FATAL
@@ -540,39 +511,37 @@ grow MET: tracer so2 area-weighted sum ([-+0-9.E]+) at
   # does not matter to the files: the grid comes from the host field.
   set(_wm_set catchem_cece_control)
   set(_run_wm ${CMAKE_CURRENT_BINARY_DIR}/run_wm_${_wm_set}_np6)
-  set(_stage_wm ${UV_EXECUTABLE} run --no-sync python -m tools.stage_wm_run
-      --set configs/wm/${_wm_set} --out ${_run_wm}
-      --manifest data/C48_realistic/manifest.yaml --extdata data/C48_realistic/ExtData
-      --streams ${PROJECT_BINARY_DIR}/gen/C48_realistic/streams)
-  add_test(NAME stage_wm_${_wm_set} COMMAND ${_stage_wm} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-  set_tests_properties(
-    stage_wm_${_wm_set}
-    PROPERTIES
-      FIXTURES_REQUIRED "mockdata_realistic;genconfigs_realistic"
-      FIXTURES_SETUP wm_${_wm_set}_staged
-      LABELS wm
-      TIMEOUT 120
+  # PROTOS_WM_TIMEOUT: 900 s holds the run on the CI-sized inventories (about 340 s). On the real grid sizes
+  # (PROTOS_REALISTIC_GRID_FACTOR=1, tests/mockdata) CECE's first step alone takes minutes per PET; set it then.
+  set(PROTOS_WM_TIMEOUT 900 CACHE STRING "Timeout in seconds of the weather-model set's run")
+  # The run's step count: 120 (24 hours of 720 s steps, the realistic defaults' clock), or 5 for each hour of
+  # PROTOS_REALISTIC_HOURS (tests/mockdata) when the set was generated for a short run.
+  set(_wm_steps 120)
+  if(NOT "${PROTOS_REALISTIC_HOURS}" STREQUAL "")
+    math(EXPR _wm_steps "${PROTOS_REALISTIC_HOURS} * 3600 / 720")
+  endif()
+  message(STATUS "weather-model set: ${_wm_steps} steps expected")
+  # stage_wm_<set>, proto_wm_<set> and verify_wm_<set>. The run passes on its summary line; mpiexec's exit status
+  # goes to wm_exit_status.txt for exit_wm_<set>, so a run that completes and then dies in its exit handlers
+  # shows as exactly that: this test green, that one red (hence no FAIL expression). After the run the directory
+  # still holds the set unmodified: the five YAML files and the species file byte for byte, the configure file
+  # starting with the filled template (verify_wm_<set>).
+  protos_rung_run(
+    NAME wm_${_wm_set}
+    RUNG ${_wm_set}
+    SET configs/wm/${_wm_set}
+    RESOLUTION C48_realistic
+    RUN_DIR ${_run_wm}
+    PETS 6
+    PASS "wm_${_wm_set}: completed ${_wm_steps} steps"
+    FAIL NONE
+    TEE wm_stdout.txt
+    EXIT_STATUS wm_exit_status.txt
+    FIXTURES mockdata_realistic genconfigs_realistic
+    LABELS wm
+    TIMEOUT ${PROTOS_WM_TIMEOUT}
   )
-  # The run passes on its summary line; mpiexec's exit status goes to wm_exit_status.txt for exit_wm_<set>, so a
-  # run that completes and then dies in its exit handlers shows as exactly that: this test green, that one red.
-  # The file of an earlier run is removed first: a run killed by the TIMEOUT writes none.
-  add_test(
-    NAME proto_wm_${_wm_set}
-    COMMAND
-      bash -c "rm -f wm_exit_status.txt; set -o pipefail; \"$0\" \"$@\" 2>&1 | tee wm_stdout.txt; echo mpiexec exit status $? > wm_exit_status.txt"
-      ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 6 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:esmApp> ufs.configure
-    WORKING_DIRECTORY ${_run_wm}
-  )
-  set_tests_properties(
-    proto_wm_${_wm_set}
-    PROPERTIES
-      FIXTURES_REQUIRED wm_${_wm_set}_staged
-      FIXTURES_SETUP wm_${_wm_set}_run
-      LABELS wm
-      ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
-      PASS_REGULAR_EXPRESSION "wm_${_wm_set}: completed 120 steps"
-      TIMEOUT 900
-  )
+  set_tests_properties(proto_wm_${_wm_set} PROPERTIES ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:")
   # (the status is written as a phrase: log_check tests a match as a CMake value, and a bare 0 is false)
   file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/exit_wm.spec "require mpiexec exit status 0$\n")
   add_test(
@@ -610,9 +579,9 @@ forbid ERROR LOCATION
 forbid is an invalid value
 forbid double free or corruption
 forbid exited on signal
-require wm_catchem_cece_control: completed 120 steps
 ]=]
   )
+  file(APPEND ${CMAKE_CURRENT_BINARY_DIR}/stdout_wm.spec "require wm_catchem_cece_control: completed ${_wm_steps} steps\n")
   add_test(
     NAME stdout_wm_${_wm_set}
     COMMAND
@@ -623,14 +592,6 @@ require wm_catchem_cece_control: completed 120 steps
     stdout_wm_${_wm_set}
     PROPERTIES FIXTURES_REQUIRED wm_${_wm_set}_run LABELS wm TIMEOUT 300
   )
-  # After the run the directory still holds the set unmodified: the five YAML files and the species file byte
-  # for byte, the configure file starting with the filled template.
-  add_test(NAME verify_wm_${_wm_set} COMMAND ${_stage_wm} --verify WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
-  set_tests_properties(
-    verify_wm_${_wm_set}
-    PROPERTIES FIXTURES_REQUIRED wm_${_wm_set}_run LABELS wm TIMEOUT 120
-  )
-
   # The PET-log evidence, as for the realistic run without the hosted imports: the 33 imports connected, bound
   # and reference-shared, the 18 gridded categories import-fed, no emission file opened, CECE's grid from the
   # host field, the two ATM phases, the configuration files found by the driver's run-directory defaults, and

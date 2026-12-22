@@ -671,10 +671,11 @@ def test_real_file_quirks(inputs: dict[str, Path]) -> None:
 # file's bytes, as written by tools/realistic_defaults.py on 2026-11-06 from the Ursa scrape of the same day
 # (python 3.14.7, 26 files described, statistics for every variable), then formatted by yamlfix as pre-commit
 # does (magnitudes are rounded to six significant digits so the formatter leaves every value as it is). A change
-# to the scrape, the builder or the analytic base changes these digests on purpose (issue #18: daily_padding_days 1).
-REALISTIC_DIGEST = "102e22b33c19ec9280bf04aa69eaceab964932b2d962b736d91cef7049f904ca"
+# to the scrape, the builder or the analytic base changes these digests on purpose (issue #18: daily_padding_days 1;
+# the move to CECE's date tokens: daily_days_before 0 and daily_days_after 1, the days Ursa's ExtData holds).
+REALISTIC_DIGEST = "881ad8ffdcc6c1152b88fc1f1ba93d36e555214cd5809ca2e04a8c2e3e04faa7"
 REALISTIC_FILE_DIGEST = (
-    "a8acf8f83e0011490213cc469ac81d02a292da50aa31119467ed70a72442562d"
+    "fb661d6a3abe0baf8f5819aad1cbc624a1f17199dedbfdd647c1ada30bf55cb5"
 )
 CATCHEM_CONFIG_PATH = Path(
     "extern/CATChem/tests/Configs/Default/CATChem_new_config.yml"
@@ -704,6 +705,11 @@ def test_checked_in_realistic_defaults_are_pinned_and_regenerate_identically(
     assert not defaults.categories["dust"].layout.time_dimension
     assert all(not c.file.is_absolute() for c in defaults.categories.values())
     assert all(str(c.file).startswith("ExtData/") for c in defaults.categories.values())
+    # the daily files Ursa's ExtData holds for the test (listed 2026-12-10): 22, 23 and 24 March, not the 21st
+    assert (defaults.clock.daily_days_before, defaults.clock.daily_days_after) == (0, 1)
+    assert [p.name for p in defaults.categories["fire"].files_for(defaults.clock)] == [
+        f"qfed2.emis_so2.006.202103{day}.nc4" for day in (22, 23, 24)
+    ]
     extdata = REPO_ROOT / settings.extdata_defaults_dir
     rebuilt = rd.build(
         rd.load_inputs(

@@ -215,8 +215,9 @@ def test_pressure_top_must_be_below_the_surface_pressure(tmp_path: Path) -> None
 # reads (soil layers, column, surface, geography, tracers); task 6 added nine host tracers (so2, no3, oh, h2o2,
 # so4, oc1, oc2, bc1, bc2). Issue #17 changed the dump (1327c798… -> 4b4d6887…) without touching the file: the
 # models grew `pole_centred` and `layout`, whose defaults now appear in the dump; DEFAULTS_FILE_DIGEST pins the
-# bytes of the file itself. Issue #18 did the same with `clock.daily_padding_days` (4b4d6887… -> 57a8a800…).
-DEFAULTS_DIGEST = "b5a0a683225e55c5bf9875f3b23998fc294d9c4a17e40b0e1b6ef508302b5d28"
+# bytes of the file itself. Issue #18 did the same with `clock.daily_padding_days` (4b4d6887… -> 57a8a800…), and
+# the move to CECE's date tokens with the two fields that replace it, `clock.daily_days_before` and `_after`.
+DEFAULTS_DIGEST = "5328c7e79302f3651647efa84e198c63d21f7d1028c945dba5860aacc81992c8"
 DEFAULTS_FILE_DIGEST = (
     "2b484572253b9d41fce2850b80a2cd05ac9d3b81773048a55523d0d936ca5043"
 )
@@ -502,9 +503,11 @@ def test_timeless_layout_needs_a_static_category() -> None:
         mf.Category.model_validate(daily_category(layout={"time_dimension": False}))
 
 
-def test_daily_padding_extends_the_files_on_both_sides(tmp_path: Path) -> None:
-    """Issue #18: CECE's linear blend needs the records on both sides of the run (D-1 and D+1)."""
-    clock = make(tmp_path).clock.model_copy(update={"daily_padding_days": 1})
+def test_daily_days_extend_the_files_on_each_side(tmp_path: Path) -> None:
+    """A daily series is written for days around the run too, each side by its own count (D-1, D+1)."""
+    clock = make(tmp_path).clock.model_copy(
+        update={"daily_days_before": 1, "daily_days_after": 1}
+    )
     category = mf.Category.model_validate(daily_category())
     assert [p.name for p in category.files_for(clock)] == [
         "CEDS.2019.emis.20210321.nc",
@@ -518,11 +521,25 @@ def test_daily_padding_extends_the_files_on_both_sides(tmp_path: Path) -> None:
         date(2021, 3, 23),
         date(2021, 3, 24),
     ]
-    assert make(tmp_path).clock.daily_padding_days == 0
+    base = make(tmp_path).clock
+    assert (base.daily_days_before, base.daily_days_after) == (0, 0)
+    for field in ("daily_days_before", "daily_days_after"):
+        with pytest.raises(pydantic.ValidationError, match=field):
+            mf.Clock.model_validate(clock.model_dump() | {field: -1})
     with pytest.raises(pydantic.ValidationError, match="daily_padding_days"):
-        clock.model_copy(update={"daily_padding_days": -1}).model_validate(
-            clock.model_dump() | {"daily_padding_days": -1}
-        )
+        mf.Clock.model_validate(base.model_dump() | {"daily_padding_days": 1})
+
+
+def test_daily_days_can_differ_by_side(tmp_path: Path) -> None:
+    """The real ExtData tree of catchem_control holds the day after the run's last day and not the day before its first."""
+    clock = make(tmp_path).clock.model_copy(update={"daily_days_after": 1})
+    category = mf.Category.model_validate(daily_category())
+    assert [p.name for p in category.files_for(clock)] == [
+        "CEDS.2019.emis.20210322.nc",
+        "CEDS.2019.emis.20210323.nc",
+        "CEDS.2019.emis.20210324.nc",
+    ]
+    assert clock.calendar_days() == [date(2021, 3, d) for d in (22, 23, 24)]
 
 
 def test_explicit_time_axis_decodes_its_stamps() -> None:

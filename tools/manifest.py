@@ -113,9 +113,14 @@ class Clock(Strict):
         description="Number of model levels (NPZ); the vertical size of 3-D inventories.",
         gt=0,
     )
-    daily_padding_days: int = Field(
+    daily_days_before: int = Field(
         default=0,
-        description="Calendar days written before and after the run for a daily category (issue #18: CECE's linear blend needs the records on both sides of the window; the realistic profile uses 1).",
+        description="Calendar days before the run's first day that a daily category has a file for (CECE reads the previous day's file for a step before the first day's record; the realistic profile has none, as Ursa's ExtData).",
+        ge=0,
+    )
+    daily_days_after: int = Field(
+        default=0,
+        description="Calendar days after the run's last day that a daily category has a file for (CECE reads the next day's file for a step after the last day's record; the realistic profile has 1, as Ursa's ExtData).",
         ge=0,
     )
 
@@ -136,13 +141,13 @@ class Clock(Strict):
         return self.duration_hours * 3600 // self.step_seconds
 
     def calendar_days(self) -> list[date]:
-        """The UTC calendar days the run touches, padded by `daily_padding_days` on each side, in order."""
+        """The UTC calendar days the run touches, with `daily_days_before` days ahead and `daily_days_after` behind, in order."""
         first = self.start.astimezone(UTC).date() - timedelta(
-            days=self.daily_padding_days
+            days=self.daily_days_before
         )
         last = (self.end - timedelta(microseconds=1)).astimezone(
             UTC
-        ).date() + timedelta(days=self.daily_padding_days)
+        ).date() + timedelta(days=self.daily_days_after)
         return [first + timedelta(days=i) for i in range((last - first).days + 1)]
 
 
@@ -505,11 +510,13 @@ class Category(Strict):
         return self.layout is not None and self.layout.format == "point_table"
 
     def files_for(self, clock: Clock) -> list[Path]:
-        """The files of the category for the clock: one per calendar day the run touches (plus the clock's padding days for a gridded series; a point table is copied for the run's days only) for daily, else the one file."""
+        """The files of the category for the clock: one per calendar day the run touches (plus the clock's days before and after for a gridded series; a point table is copied for the run's days only) for daily, else the one file."""
         if self.cadence != "daily":
             return [self.file]
         days = (
-            clock.model_copy(update={"daily_padding_days": 0}).calendar_days()
+            clock.model_copy(
+                update={"daily_days_before": 0, "daily_days_after": 0}
+            ).calendar_days()
             if self.is_point_table
             else clock.calendar_days()
         )

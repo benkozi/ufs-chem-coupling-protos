@@ -301,7 +301,7 @@ def _cf_date(when: datetime) -> str:
 
 
 def _days(clock: mf.Clock) -> list[date]:
-    """The calendar days (UTC) a run touches, padded by the clock's daily_padding_days, in order."""
+    """The calendar days (UTC) a run touches, with the clock's daily days before and after, in order."""
     return clock.calendar_days()
 
 

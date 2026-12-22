@@ -8,6 +8,11 @@
 !! from the shared rank-4 tracer import, and CECE from the same field of MET (CECE_SetHostGeometry), as both
 !! will from the ATM cap in the ufs-weather-model, where the driver never holds the grid. One DE per PET is
 !! enforced here, because CECE's host-block path needs it.
+!!
+!! The run sequence is the weather model's. MET can also consume CECE exports (met_hosted_imports::, the
+!! totals the conservation checks read), which the weather model's ATM does not: the connector line that
+!! feeds them, `<cece label> -> <met label>`, is added here, before `<met label> phase2`, so the configure
+!! file keeps the weather model's runSeq:: (issue #21).
 module proto_driver
   use ESMF
   use NUOPC
@@ -15,7 +20,7 @@ module proto_driver
                           NUOPC_DriverAddComp, NUOPC_DriverIngestRunSequence, NUOPC_DriverPrint
   use cc_nuopc, only: catchem_SS => SetServices, catchem_SV => SetVM, cc_nuopc_set_config_file, cc_nuopc_set_field_mapping_file
   use cece_cap_mod, only: cece_SS => CECE_SetServices, CECE_SetConfigPath, CECE_SetHostGeometry
-  use proto_met, only: met_SS => SetServices, proto_met_configure, TRACER_FIELD
+  use proto_met, only: met_SS => SetServices, proto_met_configure, TRACER_FIELD, PHASE2
   use proto_totals, only: hosted_spec
   use proto_manifest
   implicit none
@@ -24,6 +29,11 @@ module proto_driver
   public :: SetServices
 
   integer, parameter :: N_TILES = 6
+
+  ! What SetRunSequence needs from SetModelServices: how many imports MET hosts, and the labels of the
+  ! components that play MET and CECE (empty when the run has none).
+  integer, save :: n_hosted = 0
+  character(len=ESMF_MAXSTR), save :: hosting_label = "", cece_label = ""
 
 contains
 
@@ -106,6 +116,10 @@ contains
     end do
     have_cece = any(comp_models == "cece")
     call read_hosted_imports(config, hosted, rc); if (rc /= ESMF_SUCCESS) return
+    n_hosted = size(hosted)
+    ! set again below, per component: SetRunSequence reads what this call found, not an earlier one
+    hosting_label = ""
+    cece_label = ""
 
     ! --- the manifest: clock and fix files ---
     call manifest_read(trim(manifest), m, rc)
@@ -208,6 +222,7 @@ contains
         if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
         met_comp = child
         met_label = comp_labels(i)
+        hosting_label = comp_labels(i)
         have_met = .true.
       case ("cece")
         call ESMF_ConfigGetAttribute(config, cece_config, label="cece_config_file:", default="cece.yaml", rc=rc)
@@ -216,6 +231,7 @@ contains
         call CECE_SetConfigPath(trim(cece_config), rc)
         if (ESMF_LogFoundError(rcToCheck=rc, msg="CECE_SetConfigPath "//trim(cece_config), line=__LINE__, file=__FILE__)) return
         call add_component(driver, config, trim(comp_labels(i)), pet_count, child, rc, cece_SS); if (rc /= ESMF_SUCCESS) return
+        cece_label = comp_labels(i)
       end select
     end do
 
@@ -344,6 +360,7 @@ contains
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     run_seq = NUOPC_FreeFormatCreate(config, label="runSeq::", rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg="config block 'runSeq::' missing", line=__LINE__, file=__FILE__)) return
+    call add_totals_connector(run_seq, rc); if (rc /= ESMF_SUCCESS) return
     call NUOPC_DriverIngestRunSequence(driver, run_seq, autoAddConnectors=.true., rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     call NUOPC_FreeFormatDestroy(run_seq, rc=rc)
@@ -351,6 +368,57 @@ contains
     call NUOPC_DriverPrint(driver, orderflag=.true., rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
   end subroutine SetRunSequence
+
+  !> When MET hosts imports and a CECE component runs, insert the line `<cece label> -> <met label>` before
+  !! `<met label> phase2` (the phase that totals the hosted imports), unless runSeq:: already has it.
+  !! NUOPC_DriverIngestRunSequence(autoAddConnectors=.true.) then creates the connector like any other the
+  !! sequence names. NUOPC_FreeFormatAdd with `line` moves the lines from that position on down by one
+  !! (NUOPC_FreeFormatDef.F90, ESMF 8.9.1). Without a CECE component nothing is added and MET reports its
+  !! hosted import unconnected by name.
+  subroutine add_totals_connector(run_seq, rc)
+    type(NUOPC_FreeFormat), intent(inout) :: run_seq
+    integer, intent(out) :: rc
+    character(len=NUOPC_FreeFormatLen), allocatable :: tokens(:)
+    character(len=NUOPC_FreeFormatLen) :: connector(1)
+    character(len=ESMF_MAXSTR) :: msg
+    integer :: n, i, n_tokens, at, stat
+    rc = ESMF_SUCCESS
+    if (n_hosted == 0 .or. len_trim(cece_label) == 0 .or. len_trim(hosting_label) == 0) return
+    call NUOPC_FreeFormatGet(run_seq, lineCount=n, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    at = 0
+    do i = 1, n
+      call NUOPC_FreeFormatGetLine(run_seq, line=i, tokenCount=n_tokens, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+      if (n_tokens < 2) cycle
+      allocate (tokens(n_tokens), stat=stat)
+      if (ESMF_LogFoundAllocError(statusToCheck=stat, msg="driver: the tokens of a run sequence line", &
+                                  line=__LINE__, file=__FILE__, rcToReturn=rc)) return
+      call NUOPC_FreeFormatGetLine(run_seq, line=i, tokenList=tokens, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+      if (n_tokens >= 3) then
+        if (trim(tokens(1)) == trim(cece_label) .and. trim(tokens(2)) == "->" .and. trim(tokens(3)) == trim(hosting_label)) then
+          call ESMF_LogWrite('driver: run sequence already has "'//trim(cece_label)//" -> "//trim(hosting_label)//'"', ESMF_LOGMSG_INFO)
+          return
+        end if
+      end if
+      if (at == 0 .and. n_tokens == 2) then
+        if (trim(tokens(1)) == trim(hosting_label) .and. trim(tokens(2)) == PHASE2) at = i
+      end if
+      deallocate (tokens)
+    end do
+    if (at == 0) then
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="driver: runSeq:: has no line `"//trim(hosting_label)//" "//PHASE2// &
+                            "`; the connector of MET's hosted imports goes before it", line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+    connector(1) = "    "//trim(cece_label)//" -> "//trim(hosting_label)
+    call NUOPC_FreeFormatAdd(run_seq, stringList=connector, line=at, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    write (msg, '(a,i0,a)') 'driver: run sequence line "'//trim(cece_label)//" -> "//trim(hosting_label)//'" added before "'// &
+      trim(hosting_label)//" "//PHASE2//'" (', n_hosted, " hosted import(s))"
+    call ESMF_LogWrite(trim(msg), ESMF_LOGMSG_INFO)
+  end subroutine add_totals_connector
 
   !> A clear message on stdout (PET 0) and in the log, then an error return.
   subroutine fail(local_pet, msg, rc)

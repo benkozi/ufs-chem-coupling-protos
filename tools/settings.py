@@ -128,14 +128,14 @@ class Settings(BaseSettings):
     )
 
     # config generation (task 5). Relative paths are relative to the repository root.
-    gen_defaults_file: Path = Field(
-        default=Path("tools/defaults/gen_configs.yaml"),
-        description="YAML file with the config generator's parameter set (PROTOS_GEN_DEFAULTS); --defaults wins when given.",
-        validation_alias="PROTOS_GEN_DEFAULTS",
+    ladder_file: Path = Field(
+        default=Path("tools/defaults/ladder.yaml"),
+        description="YAML file with the ladder: the driver template of each component list and the rungs (PROTOS_LADDER); --ladder wins when given.",
+        validation_alias="PROTOS_LADDER",
     )
     catchem_field_mapping: Path = Field(
         default=Path("extern/CATChem/drivers/nuopc/CATChem_field_mapping.yml"),
-        description="The CATChem field mapping the generator extends with the emission import entries.",
+        description="The CATChem field mapping the generator extends with the emission import entries; a run without CHM reads it in place (MET builds its export list from it).",
     )
     catchem_species_file: Path = Field(
         default=Path("extern/CATChem/tests/Configs/Default/CATChem_species.yml"),
@@ -143,7 +143,7 @@ class Settings(BaseSettings):
     )
     base_field_dictionary: Path = Field(
         default=Path("configs/prescribed/met_catchem/fd_protos.yaml"),
-        description="The NUOPC field dictionary the generator extends with the emission standard names.",
+        description="The NUOPC field dictionary a staged run directory's dictionary starts from; the set's emission entries are appended.",
     )
     cece_validator: Path = Field(
         default=Path("extern/CECE/scripts/validate_cece_config.py"),
@@ -165,7 +165,7 @@ class Settings(BaseSettings):
     )
     field_dictionary_filename: str = Field(
         default="fd.yaml",
-        description="Name of the emitted NUOPC field dictionary under --out.",
+        description="Name of the NUOPC field dictionary tools/stage_wm_run.py writes in a staged run directory (the base dictionary plus the set's fragment).",
     )
     catchem_config_filename: str = Field(
         default="CATChem_new_config.yml",
@@ -179,17 +179,9 @@ class Settings(BaseSettings):
         default="CATChem_field_mapping.yml",
         description="Name of the emitted CATChem field mapping under --out.",
     )
-    driver_config_filename: str = Field(
-        default="esm.configure",
-        description="Name of the emitted driver configuration under --out.",
-    )
     field_dictionary_fragment_filename: str = Field(
         default="fd_extemis.yaml",
-        description="Name of the emitted field-dictionary fragment (the emission entries alone) in the run-directory layout.",
-    )
-    wm_driver_filename: str = Field(
-        default="ufs.configure.atmaero_cece.IN",
-        description="Name of the emitted weather-model driver template in the run-directory layout.",
+        description="Name of the emitted field-dictionary fragment (the emission entries alone) under --out.",
     )
     wm_run_configure_filename: str = Field(
         default="ufs.configure",
@@ -198,10 +190,6 @@ class Settings(BaseSettings):
     wm_run_marker_filename: str = Field(
         default=".wm_run_staged",
         description="Marker file of a run directory tools/stage_wm_run.py staged; only a directory holding it (or an empty one) is replaced.",
-    )
-    gen_record_filename: str = Field(
-        default="gen_configs_manifest.yaml",
-        description="Name of the record the generator writes under --out (what was generated from which manifest).",
     )
 
     # the ExtData catalog and the realistic profile (issue #17). Relative paths are relative to the repository root.

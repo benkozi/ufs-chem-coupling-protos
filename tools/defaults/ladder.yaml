@@ -1,0 +1,122 @@
+# The ladder (issue  # 21): every prototype run as one row. Parsed by tools.ladder.Ladder; selected with
+# `gen_configs --rung <name>` and `stage_wm_run --rung <name>`. Edit here, not in Python.
+#
+# drivers: one driver template per component list. The template is the weather model's
+# tests/parm/ufs.configure.atmaero.IN with the lines of the components that differ taken out or added and
+# nothing else: the prototype-only keys are appended by tools/stage_wm_run.py after a delimiter line, and the
+# `CECE -> ATM` connector that feeds MET's hosted imports is added by the driver. A component list that has
+# no row here is a usage error.
+#
+# rungs: per run the component list, the `prototype:` name (esmApp's summary line, the ESMF log prefix and the
+# science config's simulation name), the category defaults file, the CATChem processes with their pathway, and
+# what staging appends for the prototype (hosted imports). pathways: nuopc (the process runs in CATChem's
+# NUOPC cap) or 'off'; ccpp is refused until issue #30. Keep 'off' quoted: YAML 1.1 reads a bare off as false.
+# The manifest and the resolution are generator arguments, so one rung serves C48 and C96.
+drivers:
+  - components:
+      - ATM
+      - CHM
+    template: ufs.configure.atmaero.IN
+    run_sequence:
+      - ATM phase1
+      - ATM -> CHM
+      - CHM
+      - CHM -> ATM
+      - ATM phase2
+  # The weather model has no template for this list; the name follows its ufs.configure.atm.IN.
+  - components:
+      - ATM
+      - CECE
+    template: ufs.configure.atm_cece.IN
+    run_sequence:
+      - ATM phase1
+      - CECE
+      - ATM phase2
+  - components:
+      - ATM
+      - CHM
+      - CECE
+    template: ufs.configure.atmaero_cece.IN
+    run_sequence:
+      - ATM phase1
+      - CECE
+      - ATM -> CHM
+      - CECE -> CHM
+      - CHM
+      - CHM -> ATM
+      - ATM phase2
+rungs:
+  # 1. MET and CATChem: sea salt from the analytic meteorology, the only process without file inputs. CATChem's
+  # NetCDF diagnostics are on (the only run that writes them).
+  met_catchem:
+    components:
+      - ATM
+      - CHM
+    prototype: met_catchem
+    category_defaults: tools/defaults/gen_configs.yaml
+    pathways:
+      seasalt: nuopc
+      extemis: 'off'
+    catchem_diagnostics: true
+  # 2. MET and CECE: one export on one level, hosted by MET, whose totals the conservation check reads.
+  cece_met:
+    components:
+      - ATM
+      - CECE
+    prototype: cece_met
+    category_defaults: tools/defaults/gen_configs.yaml
+    pathways: {}
+    cece:
+      only:
+        - anthro/NO
+      nz: 1
+    hosted_imports:
+      - anthro/NO
+  # 3. The three components on the analytic inventories: every emission input a NUOPC import from CECE.
+  cece_met_catchem:
+    components:
+      - ATM
+      - CHM
+      - CECE
+    prototype: cece_met_catchem
+    category_defaults: tools/defaults/gen_configs.yaml
+    pathways:
+      seasalt: nuopc
+      extemis: nuopc
+    hosted_imports:
+      - anthro/SO2
+  # 4. The same on the realistic inventories: CATChem's production categories, paths, grids and time axes.
+  # anthro1/SO2 comes from the daily CEDS files, dust/sep from the timeless soil file (sep has no fill cells).
+  cece_met_catchem_realistic:
+    components:
+      - ATM
+      - CHM
+      - CECE
+    prototype: cece_met_catchem
+    category_defaults: tools/defaults/gen_configs_realistic.yaml
+    pathways:
+      seasalt: nuopc
+      extemis: nuopc
+    hosted_imports:
+      - anthro1/SO2
+      - dust/sep
+  # 5. CATChem's production science config with every process, fed by CECE: the set a weather-model regression
+  # test stages, checked in under configs/wm/ and held in sync by wm_configs_catchem_cece_control_in_sync.
+  catchem_cece_control:
+    components:
+      - ATM
+      - CHM
+      - CECE
+    prototype: wm_catchem_cece_control
+    category_defaults: tools/defaults/gen_configs_realistic.yaml
+    catchem_base_config: extern/CATChem/tests/Configs/Default/CATChem_new_config.yml
+    pathways:
+      extemis: nuopc
+      seasalt: nuopc
+      dust: nuopc
+      drydep: nuopc
+      wetdep: nuopc
+      settling: nuopc
+      so4chem: nuopc
+      carbchem: nuopc
+    checked_in: configs/wm/catchem_cece_control

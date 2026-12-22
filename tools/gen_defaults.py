@@ -1,9 +1,12 @@
 """The config generator's parameter set: what the emitted files need that the manifest does not carry.
 
-The checked-in file is `tools/defaults/gen_configs.yaml` (`--defaults` / `PROTOS_GEN_DEFAULTS` select another):
-per category the CATChem settings and the emission map (file variable -> species, scale), the processes and
-diagnostics of the science config, the run sequence and the prototype name. Every model forbids unknown keys
-and describes every field; a test pins the file's digest, so a change is a change to the code.
+The checked-in files are `tools/defaults/gen_configs.yaml` and `gen_configs_realistic.yaml` (a rung's
+`category_defaults` names one; `--defaults` selects another):
+per category the CATChem settings and the emission map (file variable -> species, scale), the sea-salt scheme
+and diagnostics of the reduced science config, the unit spellings and CECE's AMIO sizes. What makes a run (its
+components, processes, run sequence, hosted imports and name) is the ladder's (tools/ladder.py). Every model
+forbids unknown keys and describes every field; a test pins the file's digest, so a change is a change to the
+code.
 """
 
 from __future__ import annotations
@@ -16,8 +19,6 @@ from tools.manifest import Strict
 
 ApplyMethod = Literal["add", "replace"]
 TimeInterpolation = Literal["linear", "none"]
-# The one run-sequence line the prototype has and the weather model does not: it feeds ATM's hosted totals.
-TOTALS_CONNECTOR = "CECE -> ATM"
 
 
 class EmissionMapVariable(Strict):
@@ -49,6 +50,16 @@ class CategoryDefaults(Strict):
     plume_rise: str | None = Field(
         default=None,
         description="CATChem plume_rise scheme of the category, or null for none.",
+    )
+    diurnal_bb: bool = Field(
+        default=False,
+        description="CATChem diurnal_bb: scale the category's daily-mean flux by the biomass-burning local-time cycle "
+        "(the production config sets it on fire); CATChem applies it after the import, so CECE delivers the daily mean.",
+    )
+    use_oc_fbb: bool = Field(
+        default=False,
+        description="CATChem use_oc_fbb: apply the humidity-dependent biomass-burning factor to organic and brown "
+        "carbon (the production config sets it on fire).",
     )
     diagnostics: bool = Field(
         default=False, description="CATChem per-category diagnostics switch."
@@ -89,13 +100,6 @@ class DiagnosticsDefaults(Strict):
     diag_list: list[str] = Field(description="Species written to the diagnostics.")
 
 
-class HostedImport(Strict):
-    category: str = Field(description="Manifest category of the CECE export MET hosts.")
-    variable: str = Field(
-        description="Manifest variable of that category; the export is extemis_<category>_<variable>."
-    )
-
-
 class CeceAmio(Strict):
     worker_threads: int = Field(
         description="driver.amio_worker_threads: AMIO background I/O threads per PET.",
@@ -113,89 +117,25 @@ class CeceAmio(Strict):
         gt=0,
     )
     prefetch_depth: int = Field(
-        description="driver.amio_prefetch_depth: records read ahead per data file.",
-        gt=0,
-    )
-
-
-class WmComponent(Strict):
-    label: str = Field(
-        description="The component's label in the weather model's ufs.configure (ATM, CHM, CECE)."
-    )
-    placeholder: str = Field(
         description=(
-            "Stem of the component's atparse placeholders: @[<stem>_model], @[<stem>_petlist_bounds] and "
-            "@[<stem>_omp_num_threads], filled by the weather model's regression-test scripts."
-        )
+            "driver.amio_prefetch_depth: records AMIO keeps read ahead per stream variable. 0 reads a record "
+            "when it is needed and holds none between reads."
+        ),
+        ge=0,
     )
-
-
-class WmDriver(Strict):
-    """The weather model's driver configuration with CECE in it (tests/parm/ufs.configure.atmaero_cece.IN)."""
-
-    components: list[WmComponent] = Field(
-        description="EARTH_component_list in order; the host of CECE's grid (ATM) precedes CECE.",
-        min_length=1,
+    staging_max_idle_bytes: int = Field(
+        description=(
+            "driver.amio_staging_max_idle_bytes: bytes of storage AMIO keeps on released staging buffers, per "
+            "data file. 0 frees a buffer when its read is done; -1 keeps all (CECE's default)."
+        ),
+        ge=-1,
     )
-    run_sequence: list[str] = Field(
-        description="Lines of runSeq:: inside the @@[coupling_interval_sec] loop, in order.",
-        min_length=1,
-    )
-
-    @model_validator(mode="after")
-    def _lines_name_listed_components(self) -> WmDriver:
-        ordered = [c.label for c in self.components]
-        labels = set(ordered)
-        if len(labels) != len(ordered):
-            raise ValueError(
-                f"wm_driver components {ordered} name a component more than once"
-            )
-        # CECE takes its grid from ATM's realized tracer field and the driver initializes in list order
-        # (the rule DriverConfig holds for the prototype's own driver file).
-        if "CECE" in labels and (
-            "ATM" not in labels or ordered.index("ATM") > ordered.index("CECE")
-        ):
-            raise ValueError(
-                f"wm_driver components {ordered}: list ATM before CECE (CECE's grid comes from ATM's tracer field)"
-            )
-        for line in self.run_sequence:
-            names = (
-                [part.strip() for part in line.split("->")]
-                if "->" in line
-                else [line.split()[0]]
-            )
-            for name in names:
-                if name not in labels:
-                    raise ValueError(
-                        f"wm_driver run_sequence line {line!r} names a component outside {sorted(labels)}"
-                    )
-        return self
 
 
 class GenDefaults(Strict):
-    prototype: str = Field(
-        description="The run's name: `prototype:` of the driver config and the science config's simulation name."
-    )
-    verbosity: str = Field(
-        description="NUOPC Verbosity attribute given to every component in the driver config."
-    )
-    processes: list[str] = Field(
-        description="Processes of the science config's run phase (extemis is switched on separately)."
-    )
     seasalt_scheme: str = Field(description="Sea-salt scheme of the science config.")
     diagnostics: DiagnosticsDefaults = Field(
         description="The science config's diagnostics.output block."
-    )
-    run_sequence: list[str] = Field(
-        description="Lines of the driver's runSeq:: block inside the coupling-step loop, in order.",
-        min_length=1,
-    )
-    hosted_imports: list[HostedImport] = Field(
-        default_factory=list,
-        description=(
-            "CECE exports MET also consumes (met_hosted_imports::) and writes per-level totals of, as a second "
-            "reference-sharing consumer next to CATChem; the conservation check reads those totals."
-        ),
     )
     catchem_units: dict[str, str] = Field(
         description=(
@@ -206,29 +146,10 @@ class GenDefaults(Strict):
     cece_amio: CeceAmio = Field(
         description=(
             "CECE's AMIO staging-pool sizes, written into cece.yaml's driver block. CECE's defaults (8 "
-            "buffers of 32 MiB, prefetch 2, one pool per data file) fill about 2.1 GB per PET at C48."
+            "buffers of 32 MiB, prefetch 2, one pool per data file) fill about 2.1 GB per PET at C48; the "
+            "look-ahead records and the storage kept on released buffers are what stays after the reads."
         )
     )
     categories: dict[str, CategoryDefaults] = Field(
         description="Per-category CATChem settings and emission map, by manifest category name."
     )
-    wm_driver: WmDriver | None = Field(
-        default=None,
-        description=(
-            "The weather model's driver configuration this set is destined for, written as "
-            "ufs.configure.atmaero_cece.IN in the run-directory layout; null when the set has none."
-        ),
-    )
-
-    @model_validator(mode="after")
-    def _wm_sequence_is_the_prototypes(self) -> GenDefaults:
-        # The prototype runs the weather model's sequence plus the connector that feeds ATM's hosted totals,
-        # so the template pushed to the weather model and the sequence the ci runs execute cannot drift apart.
-        if self.wm_driver is not None:
-            ours = [line for line in self.run_sequence if line != TOTALS_CONNECTOR]
-            if ours != self.wm_driver.run_sequence:
-                raise ValueError(
-                    f"wm_driver.run_sequence {self.wm_driver.run_sequence} must equal run_sequence without "
-                    f"`{TOTALS_CONNECTOR}` ({ours})"
-                )
-        return self
