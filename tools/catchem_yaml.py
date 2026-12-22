@@ -644,13 +644,21 @@ def base_processes(base: Path) -> list[str]:
 
 
 def patched_science_config(
-    base: Path, extemis: Extemis, activate: Mapping[str, bool] | None = None
+    base: Path,
+    extemis: Extemis,
+    activate: Mapping[str, bool] | None = None,
+    *,
+    emission_map: bool = True,
 ) -> dict[str, object]:
     """A CATChem science config (the production file) with `processes.extemis` replaced and the `activate` flags set.
 
     `activate` maps a process to its switch (the rung's pathways); a process it does not name keeps the base
     file's. Key order is the base file's; its comments are lost (PyYAML). This is the file a weather-model test
     runs: every process and diagnostic as in production, the emission inputs taken from NUOPC imports.
+
+    Without an emission map (`emission_map` false: the external emissions are off and no map is written),
+    `simulation.emission_filename` is left out: CATChem opens the file its config names at initialization,
+    whether or not a process reads it, and stops when it is missing.
     """
     doc, processes = _base_document(base)
     patched: dict[str, object] = {}
@@ -659,5 +667,12 @@ def patched_science_config(
         if name in (activate or {}) and isinstance(block, dict):
             block = block | {"activate": (activate or {})[name]}
         patched[name] = block
+    simulation = doc.get("simulation")
+    if not emission_map and isinstance(simulation, dict):
+        doc["simulation"] = {
+            key: value
+            for key, value in simulation.items()
+            if key != "emission_filename"
+        }
     doc["processes"] = patched
     return doc

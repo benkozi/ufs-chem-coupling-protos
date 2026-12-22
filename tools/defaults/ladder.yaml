@@ -9,8 +9,10 @@
 #
 # rungs: per run the component list, the `prototype:` name (esmApp's summary line, the ESMF log prefix and the
 # science config's simulation name), the category defaults file, the CATChem processes with their pathway, and
-# what staging appends for the prototype (hosted imports). pathways: nuopc (the process runs in CATChem's
-# NUOPC cap) or 'off'; ccpp is refused until issue #30. Keep 'off' quoted: YAML 1.1 reads a bare off as false.
+# what staging appends for the prototype (hosted imports, the CCPP suite). pathways: nuopc (the process runs
+# in CATChem's NUOPC cap), ccpp (MET is the CCPP host and there is no CHM; the order of the ccpp processes is
+# the scheme order of the rung's suite, protos/ccpp/suites/suite_<rung>.xml) or 'off'. Keep 'off' quoted: YAML
+# 1.1 reads a bare off as false.
 # The manifest and the resolution are generator arguments, so one rung serves C48 and C96.
 drivers:
   - components:
@@ -45,6 +47,17 @@ drivers:
       - CHM
       - CHM -> ATM
       - ATM phase2
+  # The weather model's ufs.configure.atm.IN, byte for byte: one line, no time loop (the driver's clock steps),
+  # ATM's default run phase (phase1 then phase2).
+  - components:
+      - ATM
+    template: ufs.configure.atm.IN
+    run_sequence:
+      - ATM
+    time_loop: false
+    component_attributes:
+      ATM:
+        - Diagnostic = 0
 rungs:
   # 1. MET and CATChem: sea salt from the analytic meteorology, the only process without file inputs. CATChem's
   # NetCDF diagnostics are on (the only run that writes them).
@@ -120,3 +133,42 @@ rungs:
       so4chem: nuopc
       carbchem: nuopc
     checked_in: configs/wm/catchem_cece_control
+
+  # 6 and 7. The same four processes on the analytic meteorology, twice (issue 30): through CATChem's cap, and
+  # through CCPP with MET as the host and no CHM. Both run CATChem's production science config with these four
+  # switched on and the rest off (the reduced config has sea salt and the emissions only), so the totals of the
+  # two runs are compared tracer by tracer. No emissions, no CECE.
+  met_catchem_removal:
+    components:
+      - ATM
+      - CHM
+    prototype: met_catchem_removal
+    category_defaults: tools/defaults/gen_configs.yaml
+    catchem_base_config: extern/CATChem/tests/Configs/Default/CATChem_new_config.yml
+    pathways:
+      seasalt: nuopc
+      wetdep: nuopc
+      settling: nuopc
+      drydep: nuopc
+      extemis: 'off'
+      dust: 'off'
+      so4chem: 'off'
+      carbchem: 'off'
+  # The ccpp processes in the order of the fork's suite (bbakernoaa/fv3atm): sea salt, wet deposition, settling,
+  # dry deposition, each followed by catchem_apply_tendency.
+  met_catchem_ccpp:
+    components:
+      - ATM
+    prototype: met_catchem_ccpp
+    ccpp_suite: met_catchem_ccpp
+    category_defaults: tools/defaults/gen_configs.yaml
+    catchem_base_config: extern/CATChem/tests/Configs/Default/CATChem_new_config.yml
+    pathways:
+      seasalt: ccpp
+      wetdep: ccpp
+      settling: ccpp
+      drydep: ccpp
+      extemis: 'off'
+      dust: 'off'
+      so4chem: 'off'
+      carbchem: 'off'

@@ -62,12 +62,13 @@ contains
     type(proto_manifest_type) :: m
     type(hosted_spec), allocatable :: hosted(:)
     character(len=ESMF_MAXPATHLEN) :: manifest, data_root, catchem_config, cece_config, mapping
+    character(len=64) :: ccpp_suite
     character(len=ESMF_MAXSTR), allocatable :: comp_labels(:), comp_models(:)
     character(len=ESMF_MAXSTR) :: met_label
     character(len=32) :: grid_source
     character(len=:), allocatable :: mosaic, fix_dir
     character(len=ESMF_MAXSTR) :: msg
-    integer :: pet_count, local_pet, per_tile, local_de_count, tile_count, tile_size, t, n_comps, i
+    integer :: pet_count, local_pet, per_tile, local_de_count, tile_count, tile_size, t, n_comps, i, run_hours
     integer :: reg_decomp(2, N_TILES), decomp(2)
     type(ESMF_Decomp_Flag) :: decomp_flags(2, N_TILES)
     logical :: have_decomp, have_met, have_cece
@@ -126,7 +127,20 @@ contains
     if (ESMF_LogFoundError(rcToCheck=rc, msg="driver: manifest "//trim(manifest), line=__LINE__, file=__FILE__)) return
     call ESMF_TimeIntervalSet(step, s=m%step_seconds, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
-    call ESMF_TimeIntervalSet(duration, h=m%duration_hours, rc=rc)
+    ! `run_hours:` runs part of the manifest's clock (ESMF_refdoc 48.3.10): a short run on a day's data.
+    call ESMF_ConfigGetAttribute(config, run_hours, label="run_hours:", default=m%duration_hours, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg="config key 'run_hours:'", line=__LINE__, file=__FILE__)) return
+    if (run_hours < 1 .or. run_hours > m%duration_hours) then
+      write (msg, '(a,i0,a,i0)') "driver: run_hours: ", run_hours, " is not from 1 to the manifest's clock.duration_hours, ", &
+        m%duration_hours
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg=trim(msg), line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+    if (run_hours /= m%duration_hours) then
+      write (msg, '(a,i0,a,i0,a)') "driver: run length ", run_hours, " h (run_hours:) of the manifest's ", m%duration_hours, " h"
+      call ESMF_LogWrite(trim(msg), ESMF_LOGMSG_INFO)
+    end if
+    call ESMF_TimeIntervalSet(duration, h=run_hours, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     stop_time = m%start + duration
     clock = ESMF_ClockCreate(name="met_catchem clock", timeStep=step, startTime=m%start, stopTime=stop_time, rc=rc)
@@ -207,7 +221,17 @@ contains
     !     grid goes to MET only ---
     have_met = .false.
     call cc_nuopc_set_field_mapping_file(trim(mapping))
-    call proto_met_configure(trim(manifest), trim(data_root), trim(mapping), hosted)
+    ! `ccpp_suite:` makes MET the CCPP host of that suite (one of those compiled in: esmApp --ccpp-suites), with
+    ! CATChem configured by the file the cap would read.
+    call ESMF_ConfigGetAttribute(config, ccpp_suite, label="ccpp_suite:", default="", rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg="config key 'ccpp_suite:'", line=__LINE__, file=__FILE__)) return
+    call ESMF_ConfigGetAttribute(config, catchem_config, label="catchem_config_file:", default="CATChem_new_config.yml", rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg="config key 'catchem_config_file:'", line=__LINE__, file=__FILE__)) return
+    if (len_trim(ccpp_suite) > 0) then
+      call ESMF_LogWrite("driver: MET hosts the CCPP suite "//trim(ccpp_suite)//", CATChem config "//trim(catchem_config), &
+                         ESMF_LOGMSG_INFO)
+    end if
+    call proto_met_configure(trim(manifest), trim(data_root), trim(mapping), hosted, trim(ccpp_suite), trim(catchem_config))
     do i = 1, n_comps
       select case (trim(comp_models(i)))
       case ("catchem")

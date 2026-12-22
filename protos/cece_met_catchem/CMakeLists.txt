@@ -93,7 +93,6 @@ forbid \[Cap\] Parent grid:
 forbid \[Cap\] No parent grid or mesh
 require MET: run phase phase1 \(exports filled\) first entered at 2021-03-22T06:00:00
 require MET: run phase phase2 \(tracers taken, hosted imports totalled\) first entered at 2021-03-22T06:00:00
-forbid MET: no default run phase
 require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
 ]=]
 )
@@ -392,7 +391,6 @@ forbid \[Cap\] Parent grid:
 forbid \[Cap\] No parent grid or mesh
 require MET: run phase phase1 \(exports filled\) first entered at 2021-03-22T06:00:00
 require MET: run phase phase2 \(tracers taken, hosted imports totalled\) first entered at 2021-03-22T06:00:00
-forbid MET: no default run phase
 require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
 ]=]
   )
@@ -633,7 +631,6 @@ forbid \[Cap\] Parent grid:
 forbid \[Cap\] No parent grid or mesh
 require MET: run phase phase1 \(exports filled\) first entered at 2021-03-22T06:00:00
 require MET: run phase phase2 \(tracers taken, hosted imports totalled\) first entered at 2021-03-22T06:00:00
-forbid MET: no default run phase
 require \[Cap\] Kokkos OpenMP threads from the ESMF VM: 1 PE\(s\) on this PET
 ]=]
   )

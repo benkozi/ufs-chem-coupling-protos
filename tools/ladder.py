@@ -3,7 +3,8 @@
 `tools/defaults/ladder.yaml` (`--ladder` / `PROTOS_LADDER` select another) holds two tables. `drivers` gives
 each component list its driver template: the weather model's `ufs.configure.atmaero.IN` with the lines of the
 components that differ taken out or added. `rungs` gives each run its components, its CATChem processes with
-their pathway, its category defaults and what staging appends for the prototype. `tools/gen_configs.py --rung`
+their pathway (CATChem's NUOPC cap, or CCPP with MET as the host), its category defaults and what staging
+appends for the prototype. `tools/gen_configs.py --rung`
 writes a rung's configuration set and `tools/stage_wm_run.py --rung` stages it. Every model forbids unknown
 keys and describes every field.
 """
@@ -22,8 +23,9 @@ from tools.settings import get_settings
 # The driver's components: the label of ufs.configure -> the <PFX>_model value the driver selects by (UFSDriver
 # does the same: `CHM_model: catchem`). ATM is the analytic meteorology provider standing in for the FV3 cap.
 COMPONENT_MODELS = {"ATM": "proto_met", "CHM": "catchem", "CECE": "cece"}
-# The issue that implements the CCPP pathway; until it lands the pathway is a usage error that names it.
-CCPP_ISSUE = "benkozi/ufs-chem-coupling-protos#30"
+# One host runs a rung's processes: CATChem's cap (CHM) or MET through CCPP (issue #30). Processes on both
+# pathways in one run are the hybrid this issue would implement; until then it is a usage error that names it.
+HYBRID_ISSUE = "benkozi/ufs-chem-coupling-protos#32"
 PAIR = re.compile(r"[^/\s]+/[^/\s]+")
 
 
@@ -58,8 +60,18 @@ class DriverSpec(Strict):
         min_length=1,
     )
     run_sequence: list[str] = Field(
-        description="Lines of runSeq:: inside the @@[coupling_interval_sec] loop, in order.",
+        description="Lines of runSeq::, in order; inside the @@[coupling_interval_sec] loop when time_loop is set.",
         min_length=1,
+    )
+    time_loop: bool = Field(
+        default=True,
+        description="Whether runSeq:: wraps its lines in the @@[coupling_interval_sec] loop. The weather model's "
+        "ATM-only file has none: its one line runs at the driver's own time step.",
+    )
+    component_attributes: dict[str, list[str]] = Field(
+        default_factory=dict,
+        description="Per component label, lines of its <LABEL>_attributes:: block after `Verbosity = 0`, as the "
+        "weather model's file has them (`Diagnostic = 0` for ATM alone).",
     )
 
     @model_validator(mode="after")
@@ -91,15 +103,27 @@ class DriverSpec(Strict):
                     raise ValueError(
                         f"run_sequence line {line!r} names a component outside {labels}"
                     )
-        # ATM has the weather model's two run phases and no default one: phase1 fills its exports before the
-        # chemistry, phase2 reads what the other components produced in the step.
+        strangers = [c for c in self.component_attributes if c not in labels]
+        if strangers:
+            raise ValueError(
+                f"component_attributes names {', '.join(strangers)}, outside the components {labels}"
+            )
+        # ATM has the weather model's run phases: beside other components phase1 fills its exports before
+        # them and phase2 reads what they produced in the step; alone it runs its default phase, which is
+        # both (the weather model's ufs.configure.atm.IN).
         if "ATM" in labels:
             atm_lines = [
                 line
                 for line in self.run_sequence
                 if line.split()[0] == "ATM" and "->" not in line
             ]
-            if atm_lines != ["ATM phase1", "ATM phase2"]:
+            if labels == ["ATM"]:
+                if atm_lines != ["ATM"]:
+                    raise ValueError(
+                        f"run_sequence runs ATM as {atm_lines}; ATM alone runs as one `ATM` line (its default "
+                        "phase is phase1 then phase2)"
+                    )
+            elif atm_lines != ["ATM phase1", "ATM phase2"]:
                 raise ValueError(
                     f"run_sequence runs ATM as {atm_lines}; it must name `ATM phase1` and then `ATM phase2`, once each"
                 )
@@ -147,11 +171,19 @@ class Rung(Strict):
     catchem_base_config: Path | None = Field(
         default=None,
         description="A CATChem science config (the production file) to patch in processes.extemis and the "
-        "activate flags, instead of the prototype's reduced config; relative to the repository root.",
+        "activate flags, instead of the prototype's reduced config (sea salt and the external emissions only); "
+        "relative to the repository root.",
     )
     pathways: dict[str, Pathway] = Field(
-        description="Per CATChem process of the science config written, where it runs: nuopc or off (ccpp is "
-        "refused until the CCPP rungs exist). Empty for a rung without CHM."
+        description="Per CATChem process of the science config written, where it runs: nuopc (CATChem's cap, "
+        "which needs CHM), ccpp (MET is the host; no CHM) or off. The order of the ccpp processes is the order "
+        "of their schemes in the rung's suite. Empty for a rung that runs no CATChem process."
+    )
+    ccpp_suite: str | None = Field(
+        default=None,
+        description="Name of the CCPP suite the rung runs (protos/ccpp/suites/suite_<name>.xml, written by "
+        "tools/ccpp_suite.py from the rung's ccpp processes and compiled into esmApp); staging writes it as "
+        "ccpp_suite:. Required with a process on the ccpp pathway, null otherwise.",
     )
     catchem_diagnostics: bool | None = Field(
         default=None,
@@ -198,17 +230,36 @@ class Rung(Strict):
     @model_validator(mode="after")
     def _pathways_fit_the_components(self) -> Rung:
         for process, pathway in self.pathways.items():
-            if pathway is Pathway.CCPP:
+            if pathway is Pathway.CCPP and "ATM" not in self.components:
                 raise ValueError(
-                    f"process {process}: the ccpp pathway is not implemented yet ({CCPP_ISSUE})"
+                    f"process {process}: the ccpp pathway needs ATM in components {self.components} (MET is "
+                    "the CCPP host)"
+                )
+            if pathway is Pathway.CCPP and "CHM" in self.components:
+                raise ValueError(
+                    f"process {process}: the ccpp pathway runs in ATM without CHM in components "
+                    f"{self.components}; a run with both hosts is not implemented ({HYBRID_ISSUE})"
                 )
             if pathway is Pathway.NUOPC and "CHM" not in self.components:
                 raise ValueError(
                     f"process {process}: the nuopc pathway needs CHM in components {self.components}"
                 )
-        if "CHM" not in self.components and self.catchem_base_config is not None:
+        if self.ccpp_processes and self.ccpp_suite is None:
             raise ValueError(
-                f"catchem_base_config needs CHM in components {self.components}"
+                "ccpp_suite is required with a process on the ccpp pathway (suites are build inputs: the run "
+                "names the one compiled for it)"
+            )
+        if self.ccpp_suite is not None and not self.ccpp_processes:
+            raise ValueError(
+                f"ccpp_suite {self.ccpp_suite} needs a process on the ccpp pathway"
+            )
+        if (
+            "CHM" not in self.components
+            and not self.ccpp_processes
+            and self.catchem_base_config is not None
+        ):
+            raise ValueError(
+                f"catchem_base_config needs CHM in components {self.components} or a process on the ccpp pathway"
             )
         if self.catchem_diagnostics is not None and (
             "CHM" not in self.components or self.catchem_base_config is not None
@@ -229,8 +280,29 @@ class Rung(Strict):
         return self
 
     def runs(self, process: str) -> bool:
-        """Whether the process is on (pathway nuopc); a process the rung does not name is off."""
-        return self.pathways.get(process, Pathway.OFF) is Pathway.NUOPC
+        """Whether the process is on (pathway nuopc or ccpp); a process the rung does not name is off."""
+        return self.pathways.get(process, Pathway.OFF) is not Pathway.OFF
+
+    @property
+    def ccpp_processes(self) -> list[str]:
+        """The processes MET runs through CCPP, in the rung's order: the scheme order of its suite."""
+        return [p for p, pathway in self.pathways.items() if pathway is Pathway.CCPP]
+
+    @property
+    def process_pathway(self) -> Pathway:
+        """Which host runs the rung's processes: nuopc (CATChem's cap), ccpp (MET), or off when none is on.
+
+        The validator leaves no rung with both.
+        """
+        on = {
+            pathway for pathway in self.pathways.values() if pathway is not Pathway.OFF
+        }
+        return on.pop() if on else Pathway.OFF
+
+    @property
+    def has_science_config(self) -> bool:
+        """Whether the rung's set holds CATChem's science config: with the cap, or with a process through CCPP."""
+        return "CHM" in self.components or bool(self.ccpp_processes)
 
     @property
     def hosted_pairs(self) -> list[tuple[str, str]]:
@@ -260,6 +332,19 @@ class Ladder(Strict):
                     f"rung {name}: no driver template for the component list {' '.join(rung.components)} "
                     f"(drivers has {'; '.join(' '.join(c) for c in lists)})"
                 )
+        # One suite, one scheme list: rungs may share a suite only when they run the same processes in order.
+        suites: dict[str, tuple[str, list[str]]] = {}
+        for name, rung in self.rungs.items():
+            if rung.ccpp_suite is None:
+                continue
+            first, processes = suites.setdefault(
+                rung.ccpp_suite, (name, rung.ccpp_processes)
+            )
+            if rung.ccpp_processes != processes:
+                raise ValueError(
+                    f"suite {rung.ccpp_suite}: rung {name} runs {', '.join(rung.ccpp_processes)} and rung "
+                    f"{first} runs {', '.join(processes)}; a suite is one list of processes"
+                )
         return self
 
     def rung(self, name: str) -> Rung:
@@ -280,10 +365,12 @@ def set_files(rung: Rung, driver: DriverSpec) -> list[str]:
     names: list[str] = []
     if "CECE" in rung.components:
         names.append(settings.cece_config_filename)
-    if "CHM" in rung.components:
+    if rung.has_science_config:
         names.append(settings.catchem_config_filename)
         if rung.runs("extemis"):
             names.append(settings.catchem_emission_filename)
+    # The field mapping is the cap's table of NUOPC fields; a CCPP rung has none (the host's metadata is its table).
+    if "CHM" in rung.components:
         names.append(settings.catchem_mapping_filename)
     if "CECE" in rung.components:
         names.append(settings.field_dictionary_fragment_filename)

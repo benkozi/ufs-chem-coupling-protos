@@ -109,6 +109,22 @@ protos_rung_set(
 # date-token pattern, which CECE expands (ufs-community/CECE#205), so the generator writes no data. Registered
 # only with the realistic defaults.
 if(EXISTS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest_realistic.yaml)
+  # Issue #30: the two rungs that run the same four processes through CATChem's cap and through CCPP. Both
+  # read CATChem's production science config, whose settling takes the optics tables only the realistic data
+  # set has (ExtData/monochromatic), so they are generated from that manifest; its meteorology and clock are
+  # the analytic manifest's.
+  foreach(_rung IN ITEMS met_catchem_removal met_catchem_ccpp)
+    protos_rung_set(
+      NAME gen_configs_${_rung}
+      RUNG ${_rung}
+      RESOLUTION C48_realistic
+      OUT ${_rung}_C48
+      FIXTURE genconfigs_${_rung}
+      DATA_FIXTURE mockdata_realistic
+      LABELS ci
+    )
+  endforeach()
+
   set(GEN_DIR_REALISTIC ${PROJECT_BINARY_DIR}/gen/C48_realistic)
   protos_rung_set(
     NAME gen_configs_realistic

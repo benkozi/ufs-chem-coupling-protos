@@ -277,7 +277,15 @@ def faulty(rung: str, **changes: object) -> Edit:
     [
         # a component list the ladder has no driver template for
         ("cece_met_catchem", {"components": ["CHM", "CECE"]}, "CHM CECE"),
-        ("met_catchem", {"pathways": {"seasalt": "ccpp", "extemis": "off"}}, "#30"),
+        # ccpp beside the cap: one host per run
+        (
+            "met_catchem",
+            {
+                "pathways": {"seasalt": "ccpp", "extemis": "off"},
+                "ccpp_suite": "s",
+            },
+            "#32",
+        ),
         (
             "cece_met",
             {"pathways": {"seasalt": "nuopc"}},
@@ -289,7 +297,11 @@ def faulty(rung: str, **changes: object) -> Edit:
             {"pathways": {"seasalt": "nuopc", "extemis": "nuopc", "dust": "off"}},
             "not a process of it: dust",
         ),
-        ("cece_met", {"pathways": {"seasalt": "off"}}, "a rung without CHM (none)"),
+        (
+            "cece_met",
+            {"pathways": {"seasalt": "off"}},
+            "a rung without CHM and without a ccpp process (none)",
+        ),
         (
             "met_catchem",
             {"pathways": {"seasalt": "nuopc", "extemis": "nuopc"}},

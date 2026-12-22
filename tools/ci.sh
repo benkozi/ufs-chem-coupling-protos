@@ -9,8 +9,10 @@
 #                            stage (needed on Apple silicon, where Rosetta cannot run the image's HDF5);
 #                            the run outputs land in build/ci-out/<label>/, the exit status is ctest's;
 #                            the `profile` label builds the image with Kokkos Tools (KOKKOS_TOOLS=on)
-#                            labels: ci (default), c96, profile, local, and wm (the checked-in weather-model
-#                            set run as it is: about 5.6 minutes and 1.44 GB per PET, kept out of ci)
+#                            labels: ci (default), c96, profile, local, wm (the checked-in weather-model
+#                            set run as it is: about 5.6 minutes and 1.44 GB per PET, kept out of ci) and
+#                            ccpp (the day-long comparison of CATChem through its cap and through CCPP:
+#                            about 18 minutes; ci runs its first two hours)
 #                            CECE_LOG_LEVEL=debug in the environment reaches the tests: CECE then writes
 #                            its debug records, [MEM] ones included, on every rank (CECE#202);
 #                            PROTOS_TEST_CMAKE_ARGS adds arguments to the prototypes' configure, e.g.

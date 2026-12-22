@@ -67,7 +67,6 @@ forbid \[Cap\] Parent grid:
 forbid \[Cap\] No parent grid or mesh
 require MET: run phase phase1 \(exports filled\) first entered at 2021-03-22T06:00:00
 require MET: run phase phase2 \(tracers taken, hosted imports totalled\) first entered at 2021-03-22T06:00:00
-forbid MET: no default run phase
 require MET: hosted import extemis_anthro_NO ShareStatusField=shared
 require driver: MET hosts 1 import\(s\) from met_hosted_imports::
 require driver: run sequence line "CECE -> ATM" added before "ATM phase2" \(1 hosted import\(s\)\)

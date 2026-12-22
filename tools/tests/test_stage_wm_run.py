@@ -40,7 +40,8 @@ def inputs(tmp_path: Path) -> dict[str, Path]:
     data = tmp_path / "data"
     manifest = mf.default_manifest(resolution="C48", out_dir=data, command="test")
     manifest.to_yaml(data / "manifest.yaml")
-    (data / "ExtData").mkdir()
+    # the optics tables the production science config's settling reads
+    write_optics_tables(data)
     return {
         "manifest": data / "manifest.yaml",
         "extdata": data / "ExtData",
@@ -350,6 +351,23 @@ def rung_argv(analytic: dict[str, Path], rung: str, *extra: str) -> list[str]:
     ]
 
 
+def optics_tables(analytic: dict[str, Path]) -> list[Path]:
+    """Empty stand-ins for the optics tables of the production science config, where make_mock_data writes them."""
+    return write_optics_tables(analytic["manifest"].parent)
+
+
+def write_optics_tables(data: Path) -> list[Path]:
+    base = LADDER.rung("met_catchem_ccpp").catchem_base_config
+    assert base is not None
+    config = yaml.safe_load((REPO_ROOT / base).read_text())
+    directory = data / config["mie"]["directory"]
+    directory.mkdir(parents=True)
+    tables = [directory / name for name in config["mie"]["files"].values()]
+    for table in tables:
+        table.touch()
+    return [table.resolve() for table in tables]
+
+
 def prototype_keys(run: Path) -> dict[str, str]:
     tail = (run / "ufs.configure").read_text().partition(sw.DELIMITER)[2]
     return dict(
@@ -365,6 +383,80 @@ def hosted_table(run: Path) -> list[str]:
         return []
     table = tail.partition("met_hosted_imports::\n")[2].partition("::\n")[0]
     return [line.strip() for line in table.splitlines()]
+
+
+def test_the_ccpp_rung_is_staged_with_its_suite_and_no_cap_files(
+    analytic: dict[str, Path],
+) -> None:
+    optics = optics_tables(analytic)
+    assert sw.main(rung_argv(analytic, "met_catchem_ccpp")) == 0
+    run = analytic["out"]
+    # the science config and the species file CATChem's context reads; no field mapping (the cap's table).
+    # ExtData is linked for the optics tables the production config's settling reads.
+    assert sorted(p.name for p in run.iterdir()) == sorted(
+        [
+            MARKER,
+            "CATChem_new_config.yml",
+            "CATChem_species.yml",
+            "ExtData",
+            "fd.yaml",
+            "ufs.configure",
+        ]
+    )
+    assert (run / "ExtData").resolve() == optics[0].parents[1].resolve()
+    assert (run / "ExtData/monochromatic" / optics[0].name).is_file()
+    keys = prototype_keys(run)
+    assert keys["prototype"] == "met_catchem_ccpp"
+    # suites are compiled in: the run names the rung's
+    assert keys["ccpp_suite"] == "met_catchem_ccpp"
+    head = (run / "ufs.configure").read_text().partition(sw.DELIMITER)[0]
+    # the weather model's ATM-only file: one component, one line, no time loop
+    assert "EARTH_component_list: ATM\n" in head
+    assert "runSeq::\n  ATM\n::\n" in head
+    assert "@" not in head
+    assert sw.main(rung_argv(analytic, "met_catchem_ccpp", "--verify")) == 0
+    # the reference rung beside it runs the cap and names no suite
+    analytic["out"] = analytic["root"] / "run_removal"
+    assert sw.main(rung_argv(analytic, "met_catchem_removal")) == 0
+    assert "ccpp_suite" not in prototype_keys(analytic["out"])
+    assert (analytic["out"] / "CATChem_field_mapping.yml").is_file()
+
+
+def test_settlings_optics_tables_must_exist(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    # CATChem stops at initialization without them; staging says which table and why it is read
+    optics = optics_tables(analytic)
+    optics[0].unlink()
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert sw.main(rung_argv(analytic, "met_catchem_ccpp")) == 1
+    assert f"optics table {optics[0]} does not exist" in caplog.text
+    assert (
+        "processes.settling reads the tables of the science config's mie section"
+        in caplog.text
+    )
+    assert not analytic["out"].exists()
+
+
+def test_a_set_whose_settling_reads_no_table_gets_no_link(tmp_path: Path) -> None:
+    config = tmp_path / "c.yml"
+    mie = {"directory": "./ExtData/monochromatic/", "files": {"SS": "a.nc"}}
+
+    def write(settling: dict[str, object]) -> list[Path]:
+        config.write_text(
+            yaml.safe_dump({"mie": mie, "processes": {"settling": settling}})
+        )
+        return sw.catchem_mie_files(config)
+
+    on = {"activate": True, "scheme": "gocart"}
+    assert write({**on, "gocart": {"simple_scheme": True}}) == [
+        Path("ExtData/monochromatic/a.nc")
+    ]
+    # off, or computing the swelling itself: nothing is read
+    assert write({**on, "gocart": {"simple_scheme": False}}) == []
+    assert write({"activate": False, "gocart": {"simple_scheme": True}}) == []
+    config.write_text("- not a mapping\n")
+    assert sw.catchem_mie_files(config) == []
 
 
 def test_the_met_catchem_rung_is_staged_without_cece(analytic: dict[str, Path]) -> None:
@@ -474,6 +566,58 @@ def test_the_decomposition_and_the_grid_source_are_staging_options(
         bad = ["--pets", "24", "--regdecomp", "1", "2"]
         assert sw.main(rung_argv(analytic, "cece_met", *bad)) == 2
     assert "regdecomp 1 x 2 must equal the PET count per tile 4" in caplog.text
+
+
+def test_hours_shortens_the_run_to_part_of_the_manifests_clock(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    # a CI-length run on a day's data: the driver reads run_hours:, the manifest and the set are unchanged
+    assert sw.main(rung_argv(analytic, "met_catchem")) == 0
+    assert "run_hours" not in prototype_keys(analytic["out"])
+    assert sw.main(rung_argv(analytic, "met_catchem", "--hours", "2")) == 0
+    assert prototype_keys(analytic["out"])["run_hours"] == "2"
+    # the whole clock is allowed, more is not: the data ends there
+    assert sw.main(rung_argv(analytic, "met_catchem", "--hours", "24")) == 0
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert sw.main(rung_argv(analytic, "met_catchem", "--hours", "25")) == 1
+        assert (
+            "--hours 25 is longer than the manifest's clock (24 hours)" in caplog.text
+        )
+        assert sw.main(rung_argv(analytic, "met_catchem", "--hours", "0")) == 2
+        assert "greater than or equal to 1" in caplog.text
+
+
+def test_the_run_hours_fault_asks_for_more_than_the_clock(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    # the driver's own check: staging refuses --hours 25, the fault writes it anyway
+    assert sw.main(rung_argv(analytic, "met_catchem", "--fault", "run_hours")) == 0
+    assert prototype_keys(analytic["out"])["run_hours"] == "25"
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        args = rung_argv(
+            analytic, "met_catchem", "--fault", "run_hours", "--hours", "2"
+        )
+        assert sw.main(args) == 2
+    assert (
+        "fault run_hours sets the run length; it does not take --hours" in caplog.text
+    )
+
+
+def test_the_unknown_suite_fault_names_a_suite_that_is_not_compiled_in(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    optics_tables(analytic)
+    assert (
+        sw.main(rung_argv(analytic, "met_catchem_ccpp", "--fault", "unknown_suite"))
+        == 0
+    )
+    assert prototype_keys(analytic["out"])["ccpp_suite"] == "met_catchem_ccpp_unknown"
+    # the rest of the run directory is the rung's
+    assert (analytic["out"] / "CATChem_new_config.yml").is_file()
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        args = rung_argv(analytic, "met_catchem_removal", "--fault", "unknown_suite")
+        assert sw.main(args) == 2
+    assert "fault unknown_suite needs a rung with a ccpp_suite" in caplog.text
 
 
 def test_the_two_faults_change_the_driver_configuration_only(

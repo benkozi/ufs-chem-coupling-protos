@@ -203,7 +203,7 @@ CMD ["/bin/bash"]
 # cannot run the image's HDF5 under Rosetta: no x87). Not an image anyone uses: `tools/ci.sh test [label]`
 # builds `test-out` with --no-cache-filter test so the RUN always executes, and the ctest output is the
 # build log.
-#   CTEST_LABEL  the CTest label to run (ci, local, c96, profile, wm)
+#   CTEST_LABEL  the CTest label to run (ci, local, c96, profile, wm, ccpp)
 #   CTEST_ARGS   extra ctest arguments (e.g. "-R proto_met_catchem$")
 #   PROTOS_TEST_CMAKE_ARGS  more arguments for the prototypes' configure, space-separated (e.g.
 #                "-DPROTOS_REALISTIC_GRID_FACTOR=1 -DPROTOS_WM_TIMEOUT=5400" for the weather-model set on the

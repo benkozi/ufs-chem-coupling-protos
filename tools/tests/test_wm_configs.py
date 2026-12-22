@@ -42,6 +42,13 @@ RUNG_FILES = {
     "cece_met_catchem": SET_NAMES,
     "cece_met_catchem_realistic": SET_NAMES,
     "catchem_cece_control": SET_NAMES,
+    "met_catchem_removal": (
+        "CATChem_new_config.yml",
+        "CATChem_field_mapping.yml",
+        "ufs.configure.atmaero.IN",
+    ),
+    # MET is the CCPP host: the science config, no field mapping, the weather model's ATM-only template
+    "met_catchem_ccpp": ("CATChem_new_config.yml", "ufs.configure.atm.IN"),
 }
 RUNG_MANIFEST_DEFAULTS = {
     "met_catchem": ANALYTIC_MANIFEST_DEFAULTS,
@@ -49,26 +56,31 @@ RUNG_MANIFEST_DEFAULTS = {
     "cece_met_catchem": ANALYTIC_MANIFEST_DEFAULTS,
     "cece_met_catchem_realistic": MANIFEST_DEFAULTS,
     "catchem_cece_control": MANIFEST_DEFAULTS,
+    # the realistic data set has the optics tables the production config's settling reads
+    "met_catchem_removal": MANIFEST_DEFAULTS,
+    "met_catchem_ccpp": MANIFEST_DEFAULTS,
 }
-# The CATChem processes each rung's science config switches, and how: nuopc is on, off is off.
+EIGHT = (
+    "extemis",
+    "seasalt",
+    "dust",
+    "drydep",
+    "wetdep",
+    "settling",
+    "so4chem",
+    "carbchem",
+)
+FOUR = {p: p in ("seasalt", "wetdep", "settling", "drydep") for p in EIGHT}
+# The CATChem processes each rung's science config switches, and how: nuopc and ccpp are on, off is off.
 RUNG_PATHWAYS = {
     "met_catchem": {"seasalt": True, "extemis": False},
     "cece_met": {},
     "cece_met_catchem": {"seasalt": True, "extemis": True},
     "cece_met_catchem_realistic": {"seasalt": True, "extemis": True},
-    "catchem_cece_control": dict.fromkeys(
-        (
-            "extemis",
-            "seasalt",
-            "dust",
-            "drydep",
-            "wetdep",
-            "settling",
-            "so4chem",
-            "carbchem",
-        ),
-        True,
-    ),
+    "catchem_cece_control": dict.fromkeys(EIGHT, True),
+    # the same four processes through the cap and through CCPP: the two science configs are the same file
+    "met_catchem_removal": FOUR,
+    "met_catchem_ccpp": FOUR,
 }
 
 
@@ -118,6 +130,30 @@ def test_the_activate_flags_are_the_pathways(rung: str, tmp_path: Path) -> None:
     assert {
         name: block["activate"] for name, block in processes.items()
     } == RUNG_PATHWAYS[rung]
+
+
+def test_the_cap_and_the_ccpp_rung_run_the_same_science(tmp_path: Path) -> None:
+    # the totals of the two runs are compared, so nothing but the provenance header may differ
+    assert generate(tmp_path / "cap", rung="met_catchem_removal") == 0
+    assert generate(tmp_path / "ccpp", rung="met_catchem_ccpp") == 0
+    cap = (tmp_path / "cap" / "CATChem_new_config.yml").read_text()
+    assert cap == (tmp_path / "ccpp" / "CATChem_new_config.yml").read_text()
+    doc = yaml.safe_load(cap)
+    assert doc["processes"]["extemis"]["activate"] is False
+    # no emission map is written with the external emissions off, so the config names none: CATChem opens
+    # the file its config names whether or not a process reads it
+    assert "emission_filename" not in doc["simulation"]
+    assert doc["simulation"]["species_filename"] == "./CATChem_species.yml"
+    assert generate(tmp_path / "control") == 0
+    control = yaml.safe_load(
+        (tmp_path / "control" / "CATChem_new_config.yml").read_text()
+    )
+    assert control["simulation"]["emission_filename"] == "./CATChem_emission.yml"
+    assert (
+        (tmp_path / "ccpp" / "ufs.configure.atm.IN")
+        .read_text()
+        .endswith("runSeq::\n  ATM\n::\n")
+    )
 
 
 def test_no_file_names_a_place_on_this_machine(wm_set: Path, tmp_path: Path) -> None:

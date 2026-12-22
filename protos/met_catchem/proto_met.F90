@@ -15,7 +15,19 @@
 !!           default label_SetRunClock of phase2 requires the two clocks to agree (NUOPC_refdoc 7.3.3).
 !!   phase2  takes what the other components produced in the step: it copies CATChem's tracers back into the
 !!           tracer export (sphum is recomputed in phase1) and totals the hosted imports.
-!! There is no default run phase: a bare `ATM` line in runSeq:: fails by name.
+!! The default run phase is phase1 then phase2, as the FV3 cap's is (UFSATM/ufsatm_cap.F90, ModelAdvance), so
+!! the weather model's ATM-only sequence, a bare `ATM` line, runs a whole step.
+!!
+!! CCPP host (issue #30): when the driver names a suite (`ccpp_suite:`), MET is the host of CATChem's CCPP
+!! schemes, as FV3 is in the weather model. It keeps an export only for a component that takes it (the FV3
+!! cap realizes only connected fields), associates the host variables of proto_ccpp_data with the arrays it
+!! already holds (the DE-local block flattened to columns, i fastest, which is the cap's column order), and
+!! runs the suite at the end of phase1, where the FV3 cap runs its physics. The tracer export stays in every
+!! run: it is MET's tracer array, and the grid CECE is given.
+!!
+!! Tracer totals: when CATChem runs, through its cap or through CCPP, MET records after every step the global
+!! mass of each tracer (kg, mass ratio x layer air mass per area x cell area) and PET 0 writes
+!! met_tracer_totals.yaml at finalize, in the layout of the hosted-import totals.
 !!
 !! Hosted imports (task 4): the driver's `met_hosted_imports::` rows name fields another component (CECE)
 !! exports that MET consumes as its own "cannot provide"/"share" imports, so the connector realizes them with
@@ -32,6 +44,7 @@ module proto_met
   use proto_manifest
   use proto_met_analytic
   use proto_totals
+  use proto_ccpp_host, only: ccpp_host_init, ccpp_host_step, ccpp_host_final, ccpp_host_mass_ratio_factor
   implicit none
   private
 
@@ -41,11 +54,15 @@ module proto_met
   character(len=*), parameter :: TRACER_FIELD = "inst_tracer_mass_frac"
   character(len=*), parameter :: PHASE1 = "phase1", PHASE2 = "phase2"   !< the FV3 cap's run phase labels
   character(len=*), parameter :: TOTALS_FILE = "met_import_totals.yaml"   !< tools.settings met_totals_filename
+  character(len=*), parameter :: TRACER_TOTALS_FILE = "met_tracer_totals.yaml"   !< tools.settings met_tracer_totals_filename
+  character(len=*), parameter :: TRACER_CATEGORY = "tracers"
   integer, parameter :: TRACER_NAME_LEN = 32   !< the FV3 cap writes character(len=32) arrays
 
   character(len=ESMF_MAXPATHLEN), save :: cfg_manifest = ''
   character(len=ESMF_MAXPATHLEN), save :: cfg_data_root = '.'
   character(len=ESMF_MAXPATHLEN), save :: cfg_mapping = ''
+  character(len=ESMF_MAXPATHLEN), save :: cfg_catchem_config = ''
+  character(len=64), save :: cfg_ccpp_suite = ''   !< empty: MET hosts no CCPP suite
   type(hosted_spec), allocatable, save :: cfg_hosted(:)
 
   type field_spec
@@ -53,6 +70,16 @@ module proto_met
     integer :: rank = 2
     character(len=32) :: axis = 'level'
   end type field_spec
+
+  !> The CCPP host variables MET has no work array for, on the DE-local block (allocated when MET hosts a
+  !! suite). zero2 and zero3 stand for every field the analytic meteorology has as zero (rain, lake fraction,
+  !! precipitation fluxes): schemes only read them, so they share the storage.
+  type ccpp_fields
+    real(rk), allocatable :: zero2(:, :), zero3(:, :, :), smc(:, :, :)
+    real(rk), allocatable :: lat_rad(:, :), lon_rad(:, :), lon_deg(:, :), land(:, :), ocean(:, :), ice(:, :), snow(:, :), ustar(:, :), &
+                             zorl(:, :), pbl(:, :), lai(:, :), wet(:, :), sw(:, :), hflux(:, :), u10(:, :), v10(:, :)
+    integer, allocatable :: vtype(:, :)
+  end type ccpp_fields
 
   type met_state
     type(proto_manifest_type) :: m
@@ -75,6 +102,16 @@ module proto_met
     real(rk), allocatable :: ts(:, :), ps(:, :), cosz(:, :)
     real(rk), allocatable :: pedge(:, :, :), pmid(:, :, :), temp(:, :, :), phie(:, :, :), phim(:, :, :)
     real(rk), allocatable :: u(:, :, :), v(:, :, :), cldf(:, :, :), q(:, :, :)
+    ! CCPP host
+    logical :: ccpp = .false.   !< MET hosts the suite cfg_ccpp_suite
+    type(ccpp_fields), pointer :: h => null()   !< a pointer, so a recipe may fill one of its arrays while it reads s
+    ! tracer totals: tr_tot(1, record, tracer of tr_spec), one stamp per record; tr_slot is the tracer's
+    ! slot in the tracer field and tr_kg the factor that turns its units into kg/kg
+    type(hosted_spec), allocatable :: tr_spec(:)
+    integer, allocatable :: tr_slot(:)
+    real(rk), allocatable :: tr_kg(:), tr_tot(:, :, :)
+    character(len=STAMP_LEN), allocatable :: tr_stamps(:)
+    integer :: tr_nrec = 0
   end type met_state
 
   type met_wrap
@@ -84,14 +121,17 @@ module proto_met
 contains
 
   !> Called by the driver before NUOPC_DriverAddComp, like cc_nuopc_set_config_file for the cap. `hosted`
-  !! lists the imports MET hosts for another component's exports (may be empty).
-  subroutine proto_met_configure(manifest, data_root, mapping_file, hosted)
-    character(len=*), intent(in) :: manifest, data_root, mapping_file
+  !! lists the imports MET hosts for another component's exports (may be empty). A non-empty `ccpp_suite` makes
+  !! MET the CCPP host of that suite, with CATChem configured by `catchem_config`.
+  subroutine proto_met_configure(manifest, data_root, mapping_file, hosted, ccpp_suite, catchem_config)
+    character(len=*), intent(in) :: manifest, data_root, mapping_file, ccpp_suite, catchem_config
     type(hosted_spec), intent(in) :: hosted(:)
     cfg_manifest = manifest
     cfg_data_root = data_root
     cfg_mapping = mapping_file
     cfg_hosted = hosted
+    cfg_ccpp_suite = ccpp_suite
+    cfg_catchem_config = catchem_config
   end subroutine proto_met_configure
 
   subroutine SetServices(model, rc)
@@ -107,8 +147,8 @@ contains
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     call NUOPC_CompSpecialize(model, specLabel=label_DataInitialize, specRoutine=DataInitialize, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
-    ! The default run phase is not one of MET's: it stops with the two phase names.
-    call NUOPC_CompSpecialize(model, specLabel=label_Advance, specRoutine=AdvanceWithoutPhase, rc=rc)
+    ! The default run phase: phase1 then phase2, as the FV3 cap's ModelAdvance is.
+    call NUOPC_CompSpecialize(model, specLabel=label_Advance, specRoutine=AdvanceDefault, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     ! The two run phases. A phase label must be in the component's run phase map before a specialization can
     ! name it (NUOPC_CompSpecialize looks specPhaseLabel up), and NUOPC_CompSetEntryPoint with the generic
@@ -162,6 +202,7 @@ contains
 
     call manifest_read(trim(cfg_manifest), s%m, rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg="MET: manifest "//trim(cfg_manifest), line=__LINE__, file=__FILE__)) return
+    s%ccpp = len_trim(cfg_ccpp_suite) > 0
     s%nz = s%m%n_levels
     s%nsoil = s%m%n_soil_layers
     s%ntr = size(s%m%tracers)
@@ -242,7 +283,8 @@ contains
     type(ESMF_VM) :: vm
     real(rk), pointer :: p2(:, :)
     real(rk) :: area_sum(1), area_total
-    integer :: i, j, local_de_count, tile_count, n_kept
+    integer :: i, j, local_de_count, tile_count, n_kept, n_exports
+    logical :: connected
     rc = ESMF_SUCCESS
     s => state_of(model, rc); if (rc /= ESMF_SUCCESS) return
     call NUOPC_ModelGet(model, importState=importState, exportState=exportState, rc=rc)
@@ -303,11 +345,31 @@ contains
     allocate (s%pmid(s%nx, s%ny, s%nz), s%temp(s%nx, s%ny, s%nz), s%phim(s%nx, s%ny, s%nz), &
               s%u(s%nx, s%ny, s%nz), s%v(s%nx, s%ny, s%nz), s%cldf(s%nx, s%ny, s%nz), s%q(s%nx, s%ny, s%nz))
 
+    ! As the CCPP host MET reads its own arrays, so an export is realized only for a component that takes it
+    ! (NUOPC_IsConnected, NUOPC_refdoc 3.9.18), as the FV3 cap does; the others leave the state. The tracer
+    ! field stays: it is MET's tracer array.
+    n_exports = 0
     do i = 1, size(s%exports)
-      field = create_field(s, s%exports(i), rc); if (rc /= ESMF_SUCCESS) return
+      if (s%ccpp .and. trim(s%exports(i)%name) /= TRACER_FIELD) then
+        connected = NUOPC_IsConnected(exportState, fieldName=trim(s%exports(i)%name), rc=rc)
+        if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+        if (.not. connected) then
+          call ESMF_StateRemove(exportState, (/trim(s%exports(i)%name)/), rc=rc)
+          if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+          cycle
+        end if
+      end if
+      n_exports = n_exports + 1
+      s%exports(n_exports) = s%exports(i)
+      field = create_field(s, s%exports(n_exports), rc); if (rc /= ESMF_SUCCESS) return
       call NUOPC_Realize(exportState, field=field, rc=rc)
-      if (ESMF_LogFoundError(rcToCheck=rc, msg="MET: realize export "//trim(s%exports(i)%name), line=__LINE__, file=__FILE__)) return
+      if (ESMF_LogFoundError(rcToCheck=rc, msg="MET: realize export "//trim(s%exports(n_exports)%name), line=__LINE__, file=__FILE__)) return
     end do
+    if (n_exports < size(s%exports)) then
+      call ESMF_LogWrite("MET: CCPP host, removed "//itoa(size(s%exports) - n_exports)//" unconnected exports and kept "// &
+                         itoa(n_exports), ESMF_LOGMSG_INFO)
+      s%exports = s%exports(:n_exports)
+    end if
     ! CATChem's exports are hosted only when CATChem runs: an unconnected one (no CATCHEM in the component
     ! list) is removed from the state, like CECE removes its unconnected exports, or NUOPC_ModelBase stops
     ! with "Import Fields not all connected". A hosted import of another provider that is not connected is a
@@ -412,14 +474,24 @@ contains
     real(rk), pointer :: p3(:, :, :)
     character(len=64) :: share_field, share_geom
     real(ESMF_KIND_R8) :: n_steps   !< ESMF_ClockGet runTimeStepCount is a real
+    type(ESMF_TimeInterval) :: step
+    real(rk) :: step_seconds
     integer :: i, n_shared, rank, max_lev
     rc = ESMF_SUCCESS
     s => state_of(model, rc); if (rc /= ESMF_SUCCESS) return
     call NUOPC_ModelGet(model, modelClock=clock, importState=importState, exportState=exportState, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
-    call ESMF_ClockGet(clock, currTime=now, rc=rc)
+    call ESMF_ClockGet(clock, currTime=now, timeStep=step, runTimeStepCount=n_steps, rc=rc)
     if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
     call fill_exports(s, exportState, now, rc); if (rc /= ESMF_SUCCESS) return
+    if (s%ccpp) then
+      call ESMF_TimeIntervalGet(step, s_r8=step_seconds, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+      call ccpp_start(s, step_seconds, rc); if (rc /= ESMF_SUCCESS) return
+    end if
+    if (s%catchem_present .or. s%ccpp) then
+      call tracer_totals_init(s, nint(n_steps), rc); if (rc /= ESMF_SUCCESS) return
+    end if
     ! Hosted imports: realized by the connector with the provider's storage by now; the shared status is the
     ! proof, anything else is an error (a copy would hide a decomposition mismatch).
     max_lev = 1
@@ -491,18 +563,19 @@ contains
     rc = ESMF_SUCCESS
   end subroutine CheckImport
 
-  !> The default run phase: MET has none. A `runSeq::` line `ATM` without a phase label ends here.
-  subroutine AdvanceWithoutPhase(model, rc)
+  !> The default run phase, a `runSeq::` line `ATM` without a phase label: phase1 then phase2 in one call, as
+  !! the FV3 cap's ModelAdvance runs its two phases. The generic run phase stamps the exports at the step end
+  !! afterwards (phase1's own stamp routine belongs to the phase1 entry point).
+  subroutine AdvanceDefault(model, rc)
     type(ESMF_GridComp) :: model
     integer, intent(out) :: rc
-    associate (unused => model); end associate
-    call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: no default run phase; runSeq:: must name `"//PHASE1//"` (before the "// &
-                          "chemistry) and `"//PHASE2//"` (after it), as ufs.configure does for ATM", &
-                          line=__LINE__, file=__FILE__, rcToReturn=rc)
-  end subroutine AdvanceWithoutPhase
+    call AdvancePhase1(model, rc); if (rc /= ESMF_SUCCESS) return
+    call AdvancePhase2(model, rc)
+  end subroutine AdvanceDefault
 
   !> phase1: the meteorology of the step. The tracer export keeps what phase2 of the previous step copied back;
-  !! fill_exports recomputes sphum.
+  !! fill_exports recomputes sphum. As the CCPP host MET then runs the suite on that meteorology and its
+  !! tracers, where the FV3 cap runs its physics.
   subroutine AdvancePhase1(model, rc)
     type(ESMF_GridComp) :: model
     integer, intent(out) :: rc
@@ -520,6 +593,9 @@ contains
     s%step_start = now
     s%phase1_done = .true.
     call fill_exports(s, exportState, now, rc); if (rc /= ESMF_SUCCESS) return
+    if (s%ccpp) then
+      call ccpp_advance(s, exportState, now, rc); if (rc /= ESMF_SUCCESS) return
+    end if
     if (s%step == 0) then
       call ESMF_TimeGet(now, timeString=stamp, rc=rc)
       if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
@@ -540,6 +616,7 @@ contains
     type(ESMF_Field) :: fin, fout
     real(rk), pointer :: tin(:, :, :, :), tout(:, :, :, :)
     character(len=32) :: stamp
+    logical :: chemistry
     integer :: j
     rc = ESMF_SUCCESS
     s => state_of(model, rc); if (rc /= ESMF_SUCCESS) return
@@ -571,29 +648,33 @@ contains
                          ESMF_LOGMSG_INFO)
     end if
     nullify (tin, tout)
+    chemistry = s%catchem_present .or. s%ccpp
+    if (chemistry) then
+      call ESMF_StateGet(exportState, itemName=TRACER_FIELD, field=fout, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+      call ESMF_FieldGet(fout, farrayPtr=tout, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    end if
     if (s%catchem_present) then
       call ESMF_StateGet(importState, itemName=TRACER_FIELD, field=fin, rc=rc)
       if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
-      call ESMF_StateGet(exportState, itemName=TRACER_FIELD, field=fout, rc=rc)
-      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
       call ESMF_FieldGet(fin, farrayPtr=tin, rc=rc)
-      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
-      call ESMF_FieldGet(fout, farrayPtr=tout, rc=rc)
       if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
       do j = 1, s%ntr
         if (j /= s%sphum) tout(:, :, :, j) = tin(:, :, :, j)
       end do
     end if
     call record_hosted(s, importState, now, rc); if (rc /= ESMF_SUCCESS) return
-    if (s%catchem_present) then
-      ! the tracers as CATChem left them at the end of this step
+    if (chemistry) then
+      ! the tracers as CATChem left them at the end of this step (its cap's export, or the suite's result)
       call log_tracer_sums(s, tout, step_end, rc); if (rc /= ESMF_SUCCESS) return
+      call record_tracers(s, tout, step_end, rc); if (rc /= ESMF_SUCCESS) return
     end if
     s%step = s%step + 1
     if (s%step == 1 .or. mod(s%step, 10) == 0) then
       call ESMF_TimeGet(now, timeString=stamp, rc=rc)
       if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
-      if (s%catchem_present) then
+      if (chemistry) then
         call ESMF_LogWrite("MET: step "//itoa(s%step)//" at "//trim(stamp)//": Ts(1,1)="//ftoa(s%ts(1, 1))// &
                            " K, ps(1,1)="//ftoa(s%ps(1, 1))//" Pa, seas1 max="//ftoa(maxval(tout(:, :, :, min(2, s%ntr)))), ESMF_LOGMSG_INFO)
       else
@@ -717,11 +798,235 @@ contains
     type(ESMF_GridComp) :: model
     integer, intent(out) :: rc
     type(met_state), pointer :: s
+    character(len=512) :: failure
     rc = ESMF_SUCCESS
     s => state_of(model, rc); if (rc /= ESMF_SUCCESS) return
     call ESMF_LogWrite("MET: finalize after "//itoa(s%step)//" steps", ESMF_LOGMSG_INFO)
+    if (allocated(s%tr_spec) .and. s%local_pet == 0) then
+      call proto_totals_write(TRACER_TOTALS_FILE, s%tr_spec, s%tr_nrec, s%tr_stamps, s%tr_tot, rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg="MET: writing "//TRACER_TOTALS_FILE, line=__LINE__, file=__FILE__)) return
+      call ESMF_LogWrite("MET: wrote "//TRACER_TOTALS_FILE//" with "//itoa(s%tr_nrec)//" records of "//itoa(size(s%tr_spec))// &
+                         " tracers", ESMF_LOGMSG_INFO)
+    end if
+    if (s%ccpp) then
+      call ccpp_host_final(failure)
+      if (len_trim(failure) > 0) then
+        call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: CCPP host: "//trim(failure), line=__LINE__, file=__FILE__, rcToReturn=rc)
+        return
+      end if
+      call ESMF_LogWrite("MET: CCPP host stopped suite "//trim(cfg_ccpp_suite), ESMF_LOGMSG_INFO)
+      deallocate (s%h)
+    end if
     deallocate (s)
   end subroutine Finalize
+
+  ! --- tracer totals -----------------------------------------------------------------------------------------
+
+  !> One totals series per tracer but sphum, n_steps records. A tracer whose units are not a mass ratio this
+  !! host knows stops the run by name: its mass could not be totalled.
+  subroutine tracer_totals_init(s, n_steps, rc)
+    type(met_state), intent(inout) :: s
+    integer, intent(in) :: n_steps
+    integer, intent(out) :: rc
+    integer :: j, n
+    rc = ESMF_SUCCESS
+    allocate (s%tr_spec(s%ntr - 1), s%tr_slot(s%ntr - 1), s%tr_kg(s%ntr - 1))
+    n = 0
+    do j = 1, s%ntr
+      if (j == s%sphum) cycle
+      n = n + 1
+      s%tr_slot(n) = j
+      s%tr_kg(n) = ccpp_host_mass_ratio_factor(trim(s%m%tracers(j)%units))
+      if (s%tr_kg(n) < 0.0_rk) then
+        call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: tracer "//trim(s%m%tracers(j)%name)//" has units "// &
+                              trim(s%m%tracers(j)%units)//"; kg/kg or ug/kg expected for its mass total", &
+                              line=__LINE__, file=__FILE__, rcToReturn=rc)
+        return
+      end if
+      s%tr_spec(n)%standard_name = TRACER_FIELD
+      s%tr_spec(n)%category = TRACER_CATEGORY
+      s%tr_spec(n)%variable = trim(s%m%tracers(j)%name)
+      s%tr_spec(n)%file = TRACER_FIELD
+      s%tr_spec(n)%units = "kg"
+      s%tr_spec(n)%nlev = 1
+    end do
+    allocate (s%tr_tot(1, n_steps + 1, n), s%tr_stamps(n_steps + 1))
+    s%tr_tot = 0.0_rk
+    s%tr_nrec = 0
+  end subroutine tracer_totals_init
+
+  !> One record: the global mass of every tracer, kg, from the mass ratio, the layer's pressure thickness of
+  !! this step's meteorology over g, and the cell area (ESMF_VMAllFullReduce per tracer), stamped `now`.
+  subroutine record_tracers(s, q, now, rc)
+    type(met_state), intent(inout) :: s
+    real(rk), pointer, intent(in) :: q(:, :, :, :)
+    type(ESMF_Time), intent(in) :: now
+    integer, intent(out) :: rc
+    real(rk) :: local_sum(1), total
+    character(len=32) :: stamp
+    integer :: n, k, k0
+    rc = ESMF_SUCCESS
+    if (s%tr_nrec >= size(s%tr_stamps)) then
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: more steps than the clock announced; tracer totals table full", &
+                            line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+    s%tr_nrec = s%tr_nrec + 1
+    call ESMF_TimeGet(now, timeString=stamp, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    s%tr_stamps(s%tr_nrec) = trim(stamp)//"Z"
+    k0 = lbound(q, 3) - 1
+    do n = 1, size(s%tr_spec)
+      local_sum(1) = 0.0_rk
+      do k = 1, s%nz
+        local_sum(1) = local_sum(1) + sum(q(:, :, k0 + k, s%tr_slot(n)) * (s%pedge(:, :, k) - s%pedge(:, :, k + 1)) * s%area)
+      end do
+      local_sum(1) = local_sum(1) * s%tr_kg(n) / G0
+      call ESMF_VMAllFullReduce(s%vm, local_sum, total, 1, ESMF_REDUCE_SUM, rc=rc)
+      if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+      s%tr_tot(1, s%tr_nrec, n) = total
+    end do
+  end subroutine record_tracers
+
+  ! --- the CCPP host -----------------------------------------------------------------------------------------
+
+  !> Associate the host variables of proto_ccpp_data with MET's arrays and start the suite. Nothing is copied:
+  !! a 3-D work array of the block is the (column, layer) array a scheme reads, by pointer rank remapping, with
+  !! columns in the order the cap flattens the same block (i fastest). The fields the cap takes from an export
+  !! are filled with that export's recipe, so the two pathways are given the same numbers:
+  !!   - the snow cover and the snow cover over land are one array, as are the fields that are zero;
+  !!   - the sea ice fraction is the cap's `ice_fraction_in_atm` (a fraction of the cell);
+  !!   - the downwelling shortwave is the cap's `inst_net_sw_flx` (the analytic meteorology has one shortwave);
+  !!   - longitudes are wrapped into [-180, 180), as the cap wraps the grid's;
+  !!   - the land fraction and the leaf area index are exactly zero where the cap's mask says water (land
+  !!     fraction below the manifest's threshold). The analytic fraction is a sum of exponentials and never
+  !!     reaches zero, and the dry deposition scheme reads any land fraction or leaf area above zero as land
+  !!     (catchem_drydep.F90), where FV3 gives it exact zeros over the sea.
+  subroutine ccpp_start(s, step_seconds, rc)
+    use proto_ccpp_data, only: prsl, prsi, tgrs, sphum, phii, cldf, pfi_lsan, pfl_lsan, pgr, hpbl, rain_cpl, rainc_cpl, &
+                               xlat, xlon, xlat_d, xlon_d, landfrac, lakefrac, oceanfrac, fice, sncovr, sncovr_lnd, tsfc, &
+                               ustar, zorl, dswsfc, ushfsfci, u10m, v10m, xlaixy, wet1, smc, vtype
+    type(met_state), pointer, intent(in) :: s
+    real(rk), intent(in) :: step_seconds
+    integer, intent(out) :: rc
+    character(len=TRACER_NAME_LEN), allocatable :: names(:), units(:)
+    character(len=512) :: failure, report
+    real(rk), allocatable :: veg(:, :)
+    integer :: n, j
+    rc = ESMF_SUCCESS
+    n = s%nx * s%ny
+    allocate (s%h)
+    allocate (s%h%zero2(s%nx, s%ny), s%h%zero3(s%nx, s%ny, s%nz), s%h%smc(s%nx, s%ny, s%nsoil), s%h%lat_rad(s%nx, s%ny), &
+              s%h%lon_rad(s%nx, s%ny), s%h%lon_deg(s%nx, s%ny), s%h%land(s%nx, s%ny), s%h%ocean(s%nx, s%ny), s%h%ice(s%nx, s%ny), s%h%snow(s%nx, s%ny), &
+              s%h%ustar(s%nx, s%ny), s%h%zorl(s%nx, s%ny), s%h%pbl(s%nx, s%ny), s%h%lai(s%nx, s%ny), s%h%wet(s%nx, s%ny), &
+              s%h%sw(s%nx, s%ny), s%h%hflux(s%nx, s%ny), s%h%u10(s%nx, s%ny), s%h%v10(s%nx, s%ny), s%h%vtype(s%nx, s%ny), &
+              veg(s%nx, s%ny))
+    s%h%zero2 = 0.0_rk
+    s%h%zero3 = 0.0_rk
+    s%h%lon_deg = wrap_degrees(s%lon)
+    s%h%lat_rad = s%lat * DEG2RAD
+    s%h%lon_rad = s%h%lon_deg * DEG2RAD
+    ! constant in time
+    call fill_2d(s, 'ocean_fraction', s%h%ocean, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'ice_fraction_in_atm', s%h%ice, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'surface_snow_area_fraction', s%h%snow, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'inst_friction_velocity', s%h%ustar, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'inst_surface_roughness', s%h%zorl, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'inst_pbl_height', s%h%pbl, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'leaf_area_index', s%h%lai, rc); if (rc /= ESMF_SUCCESS) return
+    s%h%land = merge(s%land, 0.0_rk, s%land >= s%m%land_threshold)
+    s%h%lai = merge(s%h%lai, 0.0_rk, s%land >= s%m%land_threshold)
+    call fill_2d(s, 'inst_surface_soil_wetness', s%h%wet, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_3d(s, 'inst_soil_moisture_content', s%h%smc, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'vegetation_type', veg, rc); if (rc /= ESMF_SUCCESS) return
+    s%h%vtype = nint(veg)
+    call ccpp_fill(s, rc); if (rc /= ESMF_SUCCESS) return
+
+    prsl(1:n, 1:s%nz) => s%pmid
+    prsi(1:n, 1:s%nz + 1) => s%pedge
+    tgrs(1:n, 1:s%nz) => s%temp
+    sphum(1:n, 1:s%nz) => s%q
+    phii(1:n, 1:s%nz + 1) => s%phie
+    cldf(1:n, 1:s%nz) => s%cldf
+    pfi_lsan(1:n, 1:s%nz) => s%h%zero3
+    pfl_lsan(1:n, 1:s%nz) => s%h%zero3
+    pgr(1:n) => s%ps
+    hpbl(1:n) => s%h%pbl
+    rain_cpl(1:n) => s%h%zero2
+    rainc_cpl(1:n) => s%h%zero2
+    xlat(1:n) => s%h%lat_rad
+    xlon(1:n) => s%h%lon_rad
+    xlat_d(1:n) => s%lat
+    xlon_d(1:n) => s%h%lon_deg
+    landfrac(1:n) => s%h%land
+    lakefrac(1:n) => s%h%zero2
+    oceanfrac(1:n) => s%h%ocean
+    fice(1:n) => s%h%ice
+    sncovr(1:n) => s%h%snow
+    sncovr_lnd(1:n) => s%h%snow
+    tsfc(1:n) => s%ts
+    ustar(1:n) => s%h%ustar
+    zorl(1:n) => s%h%zorl
+    dswsfc(1:n) => s%h%sw
+    ushfsfci(1:n) => s%h%hflux
+    u10m(1:n) => s%h%u10
+    v10m(1:n) => s%h%v10
+    xlaixy(1:n) => s%h%lai
+    wet1(1:n) => s%h%wet
+    smc(1:n, 1:s%nsoil) => s%h%smc
+    vtype(1:n) => s%h%vtype
+
+    allocate (names(s%ntr), units(s%ntr))
+    do j = 1, s%ntr
+      names(j) = s%m%tracers(j)%name
+      units(j) = s%m%tracers(j)%units
+    end do
+    call ccpp_host_init(trim(cfg_ccpp_suite), trim(cfg_catchem_config), n, s%nz, s%nsoil, step_seconds, names, units, &
+                        report, failure)
+    if (len_trim(failure) > 0) then
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: CCPP host: "//trim(failure), line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+    call ESMF_LogWrite("MET: CCPP host started on "//itoa(n)//" columns x "//itoa(s%nz)//" layers, config "// &
+                       trim(cfg_catchem_config)//": "//trim(report), ESMF_LOGMSG_INFO)
+  end subroutine ccpp_start
+
+  !> The host fields that follow the sun or the wind, from the step's meteorology.
+  subroutine ccpp_fill(s, rc)
+    type(met_state), intent(inout) :: s
+    integer, intent(out) :: rc
+    call fill_2d(s, 'inst_net_sw_flx', s%h%sw, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'inst_sensi_heat_flx', s%h%hflux, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'inst_zonal_wind_height10m', s%h%u10, rc); if (rc /= ESMF_SUCCESS) return
+    call fill_2d(s, 'inst_merid_wind_height10m', s%h%v10, rc); if (rc /= ESMF_SUCCESS) return
+  end subroutine ccpp_fill
+
+  !> One coupling interval of the suite, starting at `now`, on MET's tracer array (the tracer export's
+  !! storage, given to the host as (column, layer, tracer) by sequence association).
+  subroutine ccpp_advance(s, exportState, now, rc)
+    type(met_state), intent(inout) :: s
+    type(ESMF_State), intent(inout) :: exportState
+    type(ESMF_Time), intent(in) :: now
+    integer, intent(out) :: rc
+    type(ESMF_Field) :: field
+    real(rk), pointer :: tracers(:, :, :, :)
+    character(len=512) :: failure
+    integer :: yy, mm, dd, h, m, sec, doy
+    rc = ESMF_SUCCESS
+    call ccpp_fill(s, rc); if (rc /= ESMF_SUCCESS) return
+    call ESMF_TimeGet(now, yy=yy, mm=mm, dd=dd, h=h, m=m, s=sec, dayOfYear=doy, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    call ESMF_StateGet(exportState, itemName=TRACER_FIELD, field=field, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    nullify (tracers); call ESMF_FieldGet(field, farrayPtr=tracers, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
+    call ccpp_host_step(yy, mm, dd, h, m, sec, doy, tracers, failure)
+    if (len_trim(failure) > 0) then
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: CCPP host, step "//itoa(s%step + 1)//": "//trim(failure), &
+                            line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
+  end subroutine ccpp_advance
 
   ! --- the analytic fill -------------------------------------------------------------------------------------
 

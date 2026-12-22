@@ -9,9 +9,10 @@ names (`ExtData`, `inventories`) are linked from the manifest's directory; the f
 prototype's base dictionary with the set's fragment appended (as the weather model appends it to fd_ufs.yaml);
 and the driver configuration is the set's template with its `@[...]` placeholders filled, followed by a
 delimited block of the keys only the prototype driver reads: the run's name, the manifest, the grid source,
-the decomposition, and the table of CECE exports MET hosts (`met_hosted_imports::`, from the rung). The path
+the decomposition, the CCPP suite of a rung whose processes MET runs (`ccpp_suite:`), and the table of CECE
+exports MET hosts (`met_hosted_imports::`, from the rung). The path
 keys of the generated configurations are left out: the driver defaults to the run-directory names.
-`--fault` stages one of the two driver-configuration failure cases. `--verify` compares a staged (and possibly
+`--fault` stages one of the driver-configuration failure cases. `--verify` compares a staged (and possibly
 run) directory with the set again and names every difference. Exit status 0 on success, 1 for a missing input
 or a difference (logged), 2 for a usage error.
 """
@@ -76,6 +77,8 @@ class Fault(StrEnum):
 
     COMPONENT_ORDER = "component_order"
     PHASE_ORDER = "phase_order"
+    UNKNOWN_SUITE = "unknown_suite"
+    RUN_HOURS = "run_hours"
 
 
 class StageRequest(Strict):
@@ -108,6 +111,11 @@ class StageRequest(Strict):
         default=GridSource.MOSAIC,
         description="mosaic (the fix files) or analytic (the file-free debug grid).",
     )
+    hours: int | None = Field(
+        default=None,
+        ge=1,
+        description="Run length in hours (run_hours:), at most the manifest's clock; null for the whole clock.",
+    )
     fault: Fault | None = Field(
         default=None,
         description="A driver-configuration mistake to stage: the component list with CECE before ATM, or "
@@ -136,7 +144,15 @@ class StageRequest(Strict):
                 f"{self.pets // tiles}"
             )
         needs = {Fault.COMPONENT_ORDER: "CECE", Fault.PHASE_ORDER: "ATM"}
-        if self.fault is not None and needs[self.fault] not in self.rung.components:
+        if self.fault is Fault.UNKNOWN_SUITE:
+            if self.rung.ccpp_suite is None:
+                raise ValueError(f"fault {self.fault} needs a rung with a ccpp_suite")
+        elif self.fault is Fault.RUN_HOURS:
+            if self.hours is not None:
+                raise ValueError(
+                    f"fault {self.fault} sets the run length; it does not take --hours"
+                )
+        elif self.fault is not None and needs[self.fault] not in self.rung.components:
             raise ValueError(
                 f"fault {self.fault} needs {needs[self.fault]} in components {self.rung.components}"
             )
@@ -158,7 +174,7 @@ class StageRequest(Strict):
     def copies(self) -> dict[str, Path]:
         """What the run directory holds as unmodified copies, by name: the set's files and the species file."""
         sources = {name: self.config_set / name for name in self.set_files}
-        if "CHM" in self.rung.components:
+        if self.rung.has_science_config:
             species = repo_path(get_settings().catchem_species_file)
             sources[species.name] = species
         return sources
@@ -175,10 +191,25 @@ class StageRequest(Strict):
         if self.has(settings.cece_config_filename):
             paths += [Path(s.file) for s in cece_config(self).cece_data.streams]
         if self.has(settings.catchem_config_filename):
-            paths += catchem_source_files(
+            config = self.config_set / settings.catchem_config_filename
+            paths += catchem_source_files(config)
+            paths += catchem_mie_files(config)
+        return paths
+
+    @property
+    def mie_files(self) -> list[Path]:
+        """The optics tables the set's science config reads, where staging finds them (through the links)."""
+        settings = get_settings()
+        if not self.has(settings.catchem_config_filename):
+            return []
+        links = self.links
+        return [
+            links[table.parts[0]] / Path(*table.parts[1:])
+            for table in catchem_mie_files(
                 self.config_set / settings.catchem_config_filename
             )
-        return paths
+            if table.parts[0] in links
+        ]
 
     @property
     def links(self) -> dict[str, Path]:
@@ -333,6 +364,36 @@ def hosted_rows(request: StageRequest) -> list[dc.HostedImportRow]:
     return rows
 
 
+def catchem_mie_files(path: Path) -> list[Path]:
+    """The optics tables an active `processes.settling` of a CATChem science config reads.
+
+    GOCART's settling with `simple_scheme` takes the wet particle sizes from every table of the config's
+    `mie:` section, and CATChem does not initialize without them. Read as plain YAML, like the source files.
+    """
+    document: object = yaml.safe_load(path.read_text())
+    if not isinstance(document, dict):
+        return []
+    processes = document.get("processes")
+    settling = processes.get("settling") if isinstance(processes, dict) else None
+    mie = document.get("mie")
+    if (
+        not isinstance(settling, dict)
+        or not settling.get("activate")
+        or not isinstance(mie, dict)
+    ):
+        return []
+    gocart = settling.get("gocart")
+    files = mie.get("files")
+    if (
+        not isinstance(gocart, dict)
+        or not gocart.get("simple_scheme")
+        or not isinstance(files, dict)
+    ):
+        return []
+    directory = Path(str(mie.get("directory", ".")))
+    return [directory / str(name) for name in files.values()]
+
+
 def reads(request: StageRequest, file: Path) -> bool:
     """Whether the set names the manifest file: by its absolute path, or relative to the manifest's directory.
 
@@ -377,6 +438,11 @@ def prototype_block(request: StageRequest) -> str:
         ("field_dictionary", settings.field_dictionary_filename),
         ("grid_source", request.grid_source.value),
     ]
+    if request.fault is Fault.RUN_HOURS:
+        # one hour more than the data has: the driver refuses it
+        keys.append(("run_hours", read_manifest(request).clock.duration_hours + 1))
+    elif request.hours is not None:
+        keys.append(("run_hours", request.hours))
     if request.regdecomp is not None:
         keys.append(
             ("regdecomp_per_tile", f"{request.regdecomp[0]} {request.regdecomp[1]}")
@@ -389,6 +455,11 @@ def prototype_block(request: StageRequest) -> str:
                 repo_path(settings.catchem_field_mapping),
             )
         )
+    if request.rung.ccpp_suite is not None:
+        # MET is the CCPP host of this run: the suite it dispatches to, one of those compiled into esmApp.
+        # (the unknown_suite fault names one that no build holds)
+        unknown = "_unknown" if request.fault is Fault.UNKNOWN_SUITE else ""
+        keys.append(("ccpp_suite", request.rung.ccpp_suite + unknown))
     block = DELIMITER + "".join(f"{key}: {value}\n" for key, value in keys)
     rows = hosted_rows(request)
     if rows:
@@ -445,6 +516,18 @@ def _check_inputs(request: StageRequest) -> None:
     for name, target in request.links.items():
         if not target.is_dir():
             raise StageError(f"{name} directory {target} does not exist")
+    if request.hours is not None:
+        clock = read_manifest(request).clock
+        if request.hours > clock.duration_hours:
+            raise StageError(
+                f"--hours {request.hours} is longer than the manifest's clock ({clock.duration_hours} hours)"
+            )
+    for table in request.mie_files:
+        if not table.is_file():
+            raise StageError(
+                f"optics table {table} does not exist (processes.settling reads the tables of the science "
+                "config's mie section; make_mock_data --profile realistic writes them)"
+            )
     if request.data_paths:
         require_daily_files(request)
 
@@ -559,6 +642,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"PET count, a multiple of {settings.n_tiles} (default {settings.n_tiles}, one per tile)",
     )
     parser.add_argument(
+        "--hours",
+        type=int,
+        default=None,
+        help="run length in hours, at most the manifest's clock (default: the whole clock); written as run_hours:",
+    )
+    parser.add_argument(
         "--regdecomp",
         nargs=2,
         type=int,
@@ -577,7 +666,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[fault.value for fault in Fault],
         default=None,
         help="stage a failure case: component_order lists CECE before ATM, phase_order swaps ATM's two run "
-        "phases; such a directory is not the set and is not verified",
+        "phases, unknown_suite names a CCPP suite no build holds, run_hours asks for an hour more than the "
+        "manifest's clock; such a directory is not the set and is not verified",
     )
     parser.add_argument(
         "--prototype",
@@ -627,6 +717,7 @@ def build_request(args: argparse.Namespace) -> StageRequest:
             if args.regdecomp is None
             else (args.regdecomp[0], args.regdecomp[1]),
             grid_source=GridSource(args.grid_source),
+            hours=args.hours,
             fault=None if args.fault is None else Fault(args.fault),
             prototype=args.prototype or rung.prototype,
             data_root=(args.data_root or Path.cwd()).resolve(),

@@ -93,6 +93,8 @@ WM_KEY_WIDTH = 32
 def render_wm_driver(driver: ld.DriverSpec) -> str:
     """The weather model's tests/parm/ufs.configure.atmaero.IN, line for line, with the given components and sequence.
 
+    Without the time loop and with `Diagnostic = 0` for ATM it is the weather model's ufs.configure.atm.IN.
+
     A component's placeholders are its label in lower case (`@[atm_model]`, `@[chm_petlist_bounds]`), as in the
     weather model's file.
     """
@@ -121,17 +123,20 @@ def render_wm_driver(driver: ld.DriverSpec) -> str:
             ],
             f"{label}_attributes::",
             "  Verbosity = 0",
+            *[f"  {line}" for line in driver.component_attributes.get(label, [])],
             "::",
             "",
         ]
-    lines += [
-        "# Run Sequence #",
-        "runSeq::",
-        "  @@[coupling_interval_sec]",
-        *[f"    {line}" for line in driver.run_sequence],
-        "  @",
-        "::",
-    ]
+    lines += ["# Run Sequence #", "runSeq::"]
+    if driver.time_loop:
+        lines += [
+            "  @@[coupling_interval_sec]",
+            *[f"    {line}" for line in driver.run_sequence],
+            "  @",
+        ]
+    else:
+        lines += [f"  {line}" for line in driver.run_sequence]
+    lines.append("::")
     return "\n".join(lines) + "\n"
 
 

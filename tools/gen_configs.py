@@ -166,8 +166,9 @@ def omitted_pairs(
 
 
 def written_processes(rung: ld.Rung) -> Sequence[str]:
-    """The processes of the science config the rung writes: none without CHM, a base config's own, or the reduced two."""
-    if "CHM" not in rung.components:
+    """The processes of the science config the rung writes: none for a rung that runs no CATChem process (no
+    CHM and nothing through CCPP), a base config's own, or the reduced two."""
+    if not rung.has_science_config:
         return ()
     if rung.catchem_base_config is not None:
         return cy.base_processes(repo_path(rung.catchem_base_config))
@@ -181,7 +182,11 @@ def check_pathways(
     missing = [p for p in written if p not in rung.pathways]
     extra = [p for p in rung.pathways if p not in written]
     if missing or extra:
-        what = "the science config written" if written else "a rung without CHM"
+        what = (
+            "the science config written"
+            if written
+            else "a rung without CHM and without a ccpp process"
+        )
         raise UsageError(
             "pathways must name exactly the processes of "
             + what
@@ -191,8 +196,8 @@ def check_pathways(
         )
     if rung.runs(EXTEMIS) and "CECE" not in rung.components and not source_files:
         raise UsageError(
-            f"process {EXTEMIS}: the nuopc pathway needs CECE in components {rung.components} to provide its "
-            "imports, or --catchem-source-files to read the inventory files"
+            f"process {EXTEMIS}: the {rung.pathways[EXTEMIS]} pathway needs CECE in components {rung.components} "
+            "to provide its imports, or --catchem-source-files to read the inventory files"
         )
     if source_files and not rung.runs(EXTEMIS):
         raise UsageError(
@@ -332,6 +337,7 @@ def write_science_config(
             repo_path(rung.catchem_base_config),
             extemis,
             {process: rung.runs(process) for process in rung.pathways},
+            emission_map=rung.runs(EXTEMIS),
         )
         path.write_text(yaml.safe_dump(patched, sort_keys=False))
         return

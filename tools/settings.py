@@ -102,6 +102,21 @@ class Settings(BaseSettings):
         default="met_import_totals.yaml",
         description="Name of the totals file MET writes in its run directory (protos/met_catchem/proto_met.F90 TOTALS_FILE).",
     )
+    # tracer totals of two runs (issue #30)
+    met_tracer_totals_filename: str = Field(
+        default="met_tracer_totals.yaml",
+        description="Name of the tracer totals file MET writes in its run directory (protos/met_catchem/proto_met.F90 TRACER_TOTALS_FILE).",
+    )
+    tracer_totals_rtol: float = Field(
+        default=1e-6,
+        description="Default relative tolerance of check_tracer_totals (--rtol wins); a comparison of two pathways names its own measured tolerance.",
+        ge=0,
+    )
+    tracer_totals_atol: float = Field(
+        default=0.0,
+        description="Default absolute tolerance of check_tracer_totals, kg, where the expected total is zero (--atol wins).",
+        ge=0,
+    )
     conservation_rtol: float = Field(
         default=2e-6,
         description="Default relative tolerance of check_conservation (--rtol wins): the C48 anthro/NO error measured in task 4 (1.529e-6) rounded up.",
@@ -132,6 +147,10 @@ class Settings(BaseSettings):
         default=Path("tools/defaults/ladder.yaml"),
         description="YAML file with the ladder: the driver template of each component list and the rungs (PROTOS_LADDER); --ladder wins when given.",
         validation_alias="PROTOS_LADDER",
+    )
+    ccpp_suites_dir: Path = Field(
+        default=Path("protos/ccpp/suites"),
+        description="Directory of the CCPP suite files the build compiles (suite_<name>.xml), written from the ladder by tools/ccpp_suite.py.",
     )
     catchem_field_mapping: Path = Field(
         default=Path("extern/CATChem/drivers/nuopc/CATChem_field_mapping.yml"),

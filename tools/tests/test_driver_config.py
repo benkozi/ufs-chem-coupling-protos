@@ -49,6 +49,15 @@ def test_the_atm_chm_template_is_the_weather_models_file() -> None:
     )
 
 
+def test_the_atm_template_is_the_weather_models_file() -> None:
+    # tests/parm/ufs.configure.atm.IN of the ufs-weather-model, pinned as a fixture: the file the fork's
+    # catchem_ccpp_control test runs (no time loop, `Diagnostic = 0` among ATM's attributes)
+    assert (
+        dc.render_wm_driver(drivers()["ufs.configure.atm.IN"])
+        == FIXTURE.with_name("ufs.configure.atm.IN").read_text()
+    )
+
+
 def test_a_template_has_a_block_per_component_and_the_drivers_sequence() -> None:
     text = dc.render_wm_driver(drivers()["ufs.configure.atm_cece.IN"])
     assert "EARTH_component_list: ATM CECE\n" in text

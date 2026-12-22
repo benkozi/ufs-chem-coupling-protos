@@ -31,7 +31,25 @@ SET_FILES = {
     "cece_met_catchem": SIX,
     "cece_met_catchem_realistic": SIX,
     "catchem_cece_control": SIX,
+    # the same four processes twice (issue #30): through the cap, and through CCPP with MET as the host
+    "met_catchem_removal": [
+        "CATChem_new_config.yml",
+        "CATChem_field_mapping.yml",
+        "ufs.configure.atmaero.IN",
+    ],
+    "met_catchem_ccpp": ["CATChem_new_config.yml", "ufs.configure.atm.IN"],
 }
+EIGHT = (
+    "extemis",
+    "seasalt",
+    "dust",
+    "drydep",
+    "wetdep",
+    "settling",
+    "so4chem",
+    "carbchem",
+)
+FOUR = ("seasalt", "wetdep", "settling", "drydep")
 
 
 def doc() -> dict[str, object]:
@@ -72,7 +90,7 @@ def test_every_field_of_every_model_has_a_description() -> None:
             assert field.description, f"{model.__name__}.{name} has no description"
 
 
-def test_the_checked_in_ladder_is_the_five_rungs() -> None:
+def test_the_checked_in_ladder_is_the_seven_rungs() -> None:
     assert get_settings().ladder_file == Path("tools/defaults/ladder.yaml")
     ladder = ld.Ladder.from_yaml(LADDER)
     assert list(ladder.rungs) == list(SET_FILES)
@@ -80,6 +98,7 @@ def test_the_checked_in_ladder_is_the_five_rungs() -> None:
         ["ATM", "CHM"],
         ["ATM", "CECE"],
         ["ATM", "CHM", "CECE"],
+        ["ATM"],
     ]
     # every path a rung names exists in the repository
     for name, rung in ladder.rungs.items():
@@ -114,20 +133,27 @@ def test_the_pathways_of_every_rung() -> None:
         "cece_met": {},
         "cece_met_catchem": three,
         "cece_met_catchem_realistic": three,
-        "catchem_cece_control": dict.fromkeys(
-            (
-                "extemis",
-                "seasalt",
-                "dust",
-                "drydep",
-                "wetdep",
-                "settling",
-                "so4chem",
-                "carbchem",
-            ),
-            "nuopc",
-        ),
+        "catchem_cece_control": dict.fromkeys(EIGHT, "nuopc"),
+        "met_catchem_removal": {
+            p: "nuopc" if p in FOUR else "off"
+            for p in ld.Ladder.from_yaml(LADDER).rung("met_catchem_removal").pathways
+        },
+        "met_catchem_ccpp": {
+            p: "ccpp" if p in FOUR else "off"
+            for p in ld.Ladder.from_yaml(LADDER).rung("met_catchem_ccpp").pathways
+        },
     }
+    # the two comparison rungs name the production config's eight processes and run the same four
+    for name in ("met_catchem_removal", "met_catchem_ccpp"):
+        rung = ladder.rung(name)
+        assert sorted(rung.pathways) == sorted(EIGHT), name
+        assert [p for p in rung.pathways if rung.runs(p)] == list(FOUR), name
+    assert ladder.rung("met_catchem_removal").process_pathway is ld.Pathway.NUOPC
+    assert ladder.rung("met_catchem_removal").ccpp_processes == []
+    # the suite's scheme order is the order of the rung's ccpp processes: the fork's (bbakernoaa/fv3atm)
+    assert ladder.rung("met_catchem_ccpp").ccpp_processes == list(FOUR)
+    assert ladder.rung("met_catchem_ccpp").process_pathway is ld.Pathway.CCPP
+    assert ladder.rung("cece_met").process_pathway is ld.Pathway.OFF
     met_catchem = ladder.rung("met_catchem")
     assert met_catchem.runs("seasalt")
     assert not met_catchem.runs("extemis")
@@ -171,12 +197,106 @@ def test_the_driver_table_names_each_list_and_template_once() -> None:
         ld.Ladder.model_validate(changed | {"drivers": [drivers[0], twin, drivers[2]]})
 
 
-def test_ccpp_is_refused_naming_its_issue() -> None:
+def test_a_ccpp_rung_has_met_as_its_host_and_no_chm() -> None:
+    rung = ld.Rung.model_validate(
+        rung_doc(
+            components=["ATM"],
+            pathways={"seasalt": "ccpp", "extemis": "off"},
+            ccpp_suite="s",
+        )
+    )
+    assert rung.runs("seasalt")
+    assert not rung.runs("extemis")
+    assert rung.ccpp_processes == ["seasalt"]
+    assert rung.process_pathway is ld.Pathway.CCPP
+    # the science config can be the production file without CHM, when the processes run through CCPP
+    ld.Rung.model_validate(
+        rung_doc(
+            components=["ATM"],
+            pathways={"seasalt": "ccpp"},
+            catchem_base_config="c.yml",
+            ccpp_suite="s",
+        )
+    )
+    # CECE beside the host is fine (the second prototype)
+    ld.Rung.model_validate(
+        rung_doc(
+            components=["ATM", "CECE"], pathways={"seasalt": "ccpp"}, ccpp_suite="s"
+        )
+    )
+
+
+def test_ccpp_beside_the_cap_is_refused_naming_the_hybrid_issue() -> None:
+    # one host per run: the cap (CHM) or MET through CCPP
+    for pathways in ({"seasalt": "ccpp"}, {"seasalt": "ccpp", "extemis": "nuopc"}):
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=r"process seasalt: the ccpp pathway runs in ATM without CHM .*\(.*#32\)",
+        ):
+            ld.Rung.model_validate(rung_doc(pathways=pathways, ccpp_suite="s"))
+
+
+def test_a_ccpp_rung_names_its_suite() -> None:
+    # suites are build inputs under capgen, so a rung names the one it runs; a rung without ccpp has none
+    ccpp = {"components": ["ATM"], "pathways": {"seasalt": "ccpp"}}
+    assert ld.Rung.model_validate(rung_doc(**ccpp, ccpp_suite="s")).ccpp_suite == "s"
     with pytest.raises(
         pydantic.ValidationError,
-        match=r"process seasalt: the ccpp pathway is not implemented yet \(.*#30\)",
+        match="ccpp_suite is required with a process on the ccpp pathway",
     ):
-        ld.Rung.model_validate(rung_doc(pathways={"seasalt": "ccpp"}))
+        ld.Rung.model_validate(rung_doc(**ccpp, ccpp_suite=None))
+    with pytest.raises(
+        pydantic.ValidationError,
+        match="ccpp_suite s needs a process on the ccpp pathway",
+    ):
+        ld.Rung.model_validate(rung_doc(ccpp_suite="s"))
+    assert (
+        ld.Ladder.from_yaml(LADDER).rung("met_catchem_ccpp").ccpp_suite
+        == "met_catchem_ccpp"
+    )
+    assert ld.Ladder.from_yaml(LADDER).rung("met_catchem_removal").ccpp_suite is None
+
+
+def test_ccpp_needs_its_host() -> None:
+    with pytest.raises(
+        pydantic.ValidationError,
+        match="process seasalt: the ccpp pathway needs ATM in components",
+    ):
+        ld.Rung.model_validate(
+            rung_doc(components=["CECE"], pathways={"seasalt": "ccpp"}, ccpp_suite="s")
+        )
+
+
+def test_a_ccpp_rung_has_the_science_config_and_no_field_mapping() -> None:
+    driver = ld.DriverSpec.model_validate(
+        {
+            "components": ["ATM"],
+            "template": "t.IN",
+            "run_sequence": ["ATM"],
+            "time_loop": False,
+        }
+    )
+    rung = ld.Rung.model_validate(
+        rung_doc(
+            components=["ATM"],
+            pathways={"seasalt": "ccpp", "extemis": "off"},
+            ccpp_suite="s",
+        )
+    )
+    assert ld.set_files(rung, driver) == ["CATChem_new_config.yml", "t.IN"]
+    # with the emissions on, the emission map too (the CCPP emission scheme reads it)
+    emitting = ld.Rung.model_validate(
+        rung_doc(
+            components=["ATM"],
+            pathways={"seasalt": "ccpp", "extemis": "ccpp"},
+            ccpp_suite="s",
+        )
+    )
+    assert ld.set_files(emitting, driver) == [
+        "CATChem_new_config.yml",
+        "CATChem_emission.yml",
+        "t.IN",
+    ]
 
 
 def test_a_nuopc_process_needs_chm() -> None:
@@ -212,7 +332,10 @@ def test_what_needs_a_component_says_so() -> None:
         ld.Rung.model_validate(rung_doc(**no_cece, hosted_imports=["anthro/NO"]))
     with pytest.raises(pydantic.ValidationError, match="a cece selection needs CECE"):
         ld.Rung.model_validate(rung_doc(**no_cece, cece={"nz": 1}))
-    with pytest.raises(pydantic.ValidationError, match="catchem_base_config needs CHM"):
+    with pytest.raises(
+        pydantic.ValidationError,
+        match=r"catchem_base_config needs CHM in components .* or a process on the ccpp pathway",
+    ):
         ld.Rung.model_validate(
             rung_doc(
                 components=["ATM", "CECE"], pathways={}, catchem_base_config="c.yml"
@@ -282,3 +405,37 @@ def test_atm_runs_as_two_phases() -> None:
     ):
         with pytest.raises(pydantic.ValidationError, match="ATM phase1"):
             ld.DriverSpec.model_validate(driver_doc(run_sequence=sequence))
+
+
+def test_atm_alone_runs_its_default_phase() -> None:
+    # the weather model's ufs.configure.atm.IN: one bare `ATM` line and no time loop (the driver's clock steps)
+    alone = ld.DriverSpec.model_validate(
+        {
+            "components": ["ATM"],
+            "template": "t.IN",
+            "run_sequence": ["ATM"],
+            "time_loop": False,
+            "component_attributes": {"ATM": ["Diagnostic = 0"]},
+        }
+    )
+    assert alone.run_sequence == ["ATM"]
+    assert not alone.time_loop
+    # the other templates keep the loop and have no extra attribute
+    assert ld.DriverSpec.model_validate(driver_doc()).time_loop
+    assert ld.DriverSpec.model_validate(driver_doc()).component_attributes == {}
+    with pytest.raises(
+        pydantic.ValidationError, match="ATM alone runs as one `ATM` line"
+    ):
+        ld.DriverSpec.model_validate(
+            {
+                "components": ["ATM"],
+                "template": "t.IN",
+                "run_sequence": ["ATM phase1", "ATM phase2"],
+            }
+        )
+    with pytest.raises(
+        pydantic.ValidationError, match="component_attributes names LND"
+    ):
+        ld.DriverSpec.model_validate(
+            driver_doc(component_attributes={"LND": ["x = 1"]})
+        )
