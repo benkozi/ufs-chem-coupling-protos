@@ -117,6 +117,9 @@ contains
     have_cece = any(comp_models == "cece")
     call read_hosted_imports(config, hosted, rc); if (rc /= ESMF_SUCCESS) return
     n_hosted = size(hosted)
+    ! set again below, per component: SetRunSequence reads what this call found, not an earlier one
+    hosting_label = ""
+    cece_label = ""
 
     ! --- the manifest: clock and fix files ---
     call manifest_read(trim(manifest), m, rc)
@@ -378,7 +381,7 @@ contains
     character(len=NUOPC_FreeFormatLen), allocatable :: tokens(:)
     character(len=NUOPC_FreeFormatLen) :: connector(1)
     character(len=ESMF_MAXSTR) :: msg
-    integer :: n, i, n_tokens, at
+    integer :: n, i, n_tokens, at, stat
     rc = ESMF_SUCCESS
     if (n_hosted == 0 .or. len_trim(cece_label) == 0 .or. len_trim(hosting_label) == 0) return
     call NUOPC_FreeFormatGet(run_seq, lineCount=n, rc=rc)
@@ -388,7 +391,9 @@ contains
       call NUOPC_FreeFormatGetLine(run_seq, line=i, tokenCount=n_tokens, rc=rc)
       if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
       if (n_tokens < 2) cycle
-      allocate (tokens(n_tokens))
+      allocate (tokens(n_tokens), stat=stat)
+      if (ESMF_LogFoundAllocError(statusToCheck=stat, msg="driver: the tokens of a run sequence line", &
+                                  line=__LINE__, file=__FILE__, rcToReturn=rc)) return
       call NUOPC_FreeFormatGetLine(run_seq, line=i, tokenList=tokens, rc=rc)
       if (ESMF_LogFoundError(rcToCheck=rc, msg=ESMF_LOGERR_PASSTHRU, line=__LINE__, file=__FILE__)) return
       if (n_tokens >= 3) then

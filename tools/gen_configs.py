@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import sys
+import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -197,6 +198,19 @@ def check_pathways(
         raise UsageError(
             f"--catchem-source-files needs a rung whose {EXTEMIS} pathway is nuopc"
         )
+    if (
+        rung.runs(EXTEMIS)
+        and not source_files
+        and rung.cece is not None
+        and rung.cece.only is not None
+    ):
+        # The science config, the emission map and the field mapping are written for every gridded variable
+        # of the manifest; a narrowed cece.yaml would leave the rest of CATChem's imports unconnected.
+        raise UsageError(
+            f"cece.only narrows CECE's exports, and process {EXTEMIS} on the nuopc pathway imports every gridded "
+            "variable of the manifest: drop the selection, or run the file path with --catchem-source-files "
+            "(--cece-omit is the option that leaves one import unconnected on purpose)"
+        )
 
 
 def _display(path: Path) -> str:
@@ -241,6 +255,15 @@ def remove_obsolete(out: Path, keep: Sequence[str], rung_name: str) -> None:
                 path,
                 rung_name,
             )
+
+
+def keep_rejected(rejected: Path, out: Path) -> Path:
+    """Move a cece.yaml CECE's validator rejected beside the set it would have joined, to be looked at.
+
+    It keeps the generator's header, so the next generation that passes takes it away (remove_obsolete).
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    return rejected.replace(out / f"{rejected.name}.rejected")
 
 
 def run_dir_manifest(
@@ -339,7 +362,11 @@ def generate(
     cece_omit: Sequence[str] = (),
     diagnostics: bool | None = None,
 ) -> list[Path]:
-    """The rung's configuration set under `out`; returns the files written (exactly `ld.set_files`)."""
+    """The rung's configuration set under `out`; returns the files written (exactly `ld.set_files`).
+
+    The set is written into a scratch directory beside `out` and moved in once every check has passed, so a
+    generation that fails leaves `out` as it was.
+    """
     settings = get_settings()
     rung, driver = load_rung(ladder_file, rung_name)
     has_chm = "CHM" in rung.components
@@ -374,10 +401,63 @@ def generate(
     species_file = repo_path(settings.catchem_species_file)
 
     out = out.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
-    for name in ld.set_files(rung, driver):
-        path = out / name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    names = ld.set_files(rung, driver)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}.") as scratch:
+        work = Path(scratch)
+        write_set(
+            work,
+            names,
+            rung=rung,
+            driver=driver,
+            manifest=manifest,
+            defaults=defaults,
+            omit=omit,
+            species_file=species_file,
+            source_files=source_files,
+            diagnostics=diagnostics,
+        )
+        header = provenance(
+            defaults_file,
+            from_defaults if from_defaults is not None else manifest_path or Path(),
+            from_defaults is not None,
+        )
+        for name in names:
+            (work / name).write_text(header + (work / name).read_text())
+        if has_cece:
+            cece = work / settings.cece_config_filename
+            try:
+                require_valid_cece(cece)
+            except GenerationError as exc:
+                kept = keep_rejected(cece, out)
+                raise GenerationError(
+                    f"{str(exc).replace(str(cece), str(kept))}; the rejected file is kept as {kept}"
+                ) from exc
+        out.mkdir(exist_ok=True)
+        written = [(work / name).replace(out / name) for name in names]
+    remove_obsolete(out, names, rung_name)
+    for path in written:
+        logger.info("wrote %s", path)
+    return written
+
+
+def write_set(
+    work: Path,
+    names: Sequence[str],
+    *,
+    rung: ld.Rung,
+    driver: ld.DriverSpec,
+    manifest: mf.Manifest,
+    defaults: gd.GenDefaults,
+    omit: frozenset[tuple[str, str]],
+    species_file: Path,
+    source_files: bool,
+    diagnostics: bool | None,
+) -> None:
+    """Each file of the rung's set under `work`, without the provenance header."""
+    settings = get_settings()
+    for name in names:
+        path = work / name
         if name == settings.cece_config_filename:
             cz.cece_config(
                 manifest,
@@ -420,21 +500,6 @@ def generate(
             ).to_yaml(path)
         else:
             path.write_text(dc.render_wm_driver(driver))
-        written.append(path)
-
-    header = provenance(
-        defaults_file,
-        from_defaults if from_defaults is not None else manifest_path or Path(),
-        from_defaults is not None,
-    )
-    for path in written:
-        path.write_text(header + path.read_text())
-    if has_cece:
-        require_valid_cece(out / settings.cece_config_filename)
-    remove_obsolete(out, [path.name for path in written], rung_name)
-    for path in written:
-        logger.info("wrote %s", path)
-    return written
 
 
 def check_options(args: argparse.Namespace) -> None:

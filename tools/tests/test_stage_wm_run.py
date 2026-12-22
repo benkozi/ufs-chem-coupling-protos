@@ -675,3 +675,66 @@ def test_the_extdata_override_leaves_files_outside_extdata_alone(
     inventory = (analytic["manifest"].parent / "inventories" / "anthro.nc").resolve()
     assert sw.staged_path(request, Path("data/C48/inventories/anthro.nc")) == inventory
     assert [row.file for row in sw.hosted_rows(request)] == [inventory]
+
+
+def test_a_changed_or_missing_dictionary_is_reported(inputs: dict[str, Path]) -> None:
+    """fd.yaml is written by staging (the base dictionary and the set's fragment), so --verify compares it too."""
+    sw.stage(request(inputs))
+    dictionary = inputs["out"] / "fd.yaml"
+    assert sw.differences(request(inputs)) == []
+    with dictionary.open("a") as stream:
+        stream.write("# edited after staging\n")
+    assert sw.differences(request(inputs)) == [
+        "fd.yaml differs from the base dictionary with the set's fd_extemis.yaml"
+    ]
+    dictionary.unlink()
+    assert sw.differences(request(inputs)) == [
+        "fd.yaml is missing from the run directory"
+    ]
+    assert sw.main(argv(inputs, "--verify")) == 1
+
+
+def test_a_set_without_a_fragment_is_verified_against_the_base_dictionary(
+    analytic: dict[str, Path],
+) -> None:
+    assert sw.main(rung_argv(analytic, "met_catchem")) == 0
+    dictionary = analytic["out"] / "fd.yaml"
+    dictionary.write_text(dictionary.read_text() + "# edited\n")
+    assert sw.differences(rung_request(analytic, "met_catchem")) == [
+        "fd.yaml differs from the base dictionary"
+    ]
+
+
+def test_only_the_daily_files_the_set_reads_are_required(
+    realistic_data: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A set that reads one static inventory does not need the daily series of the manifest's other categories."""
+    doc = yaml.safe_load((REPO_ROOT / "tools/defaults/ladder.yaml").read_text())
+    doc["rungs"]["cece_met"] |= {
+        "category_defaults": "tools/defaults/gen_configs_realistic.yaml",
+        "cece": {"only": ["dust/sep"], "nz": 1},
+        "hosted_imports": ["dust/sep"],
+    }
+    ladder = tmp_path / "ladder.yaml"
+    ladder.write_text(yaml.safe_dump(doc, sort_keys=False))
+    config_set = tmp_path / "gen" / "dust_only"
+    common = ["--rung", "cece_met", "--ladder", str(ladder)]
+    common += ["--manifest", str(realistic_data), "--data-root", str(tmp_path)]
+    assert gc.main([*common, "--out", str(config_set)]) == 0
+    streams = yaml.safe_load((config_set / "cece.yaml").read_text())["cece_data"][
+        "streams"
+    ]
+    assert [s["file"] for s in streams] == [
+        "ExtData/dust/FENGSHA_2022_NESDIS_inputs_10km_v3.2.nc"
+    ]
+    extdata = realistic_data.parent / "ExtData"
+    shutil.rmtree(extdata / "QFED")
+    shutil.rmtree(extdata / "CEDS")
+    stage = [*common, "--set", str(config_set), "--out", str(tmp_path / "run")]
+    assert sw.main(stage) == 0
+    assert sw.main([*stage, "--verify"]) == 0
+    # the realistic rung reads them, and still needs every day
+    inputs = {"manifest": realistic_data, "root": tmp_path, "out": tmp_path / "run2"}
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert sw.main(rung_argv(inputs, "cece_met_catchem_realistic")) == 1
+    assert "daily file" in caplog.text

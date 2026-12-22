@@ -578,6 +578,62 @@ def test_regenerating_another_rung_takes_the_old_rungs_files_away(
     assert (out / "CATChem_new_config.yml").is_file()
 
 
+def test_a_cece_selection_cannot_feed_an_import_fed_extemis(
+    manifest_file: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """cece.only narrows what CECE exports; CATChem's import-fed extemis takes every gridded variable."""
+    ladder = ladder_with(
+        tmp_path,
+        faulty("cece_met_catchem", cece={"only": ["anthro/NO"]}, hosted_imports=[]),
+    )
+    out = tmp_path / "gen"
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        assert run(manifest_file, out, "--ladder", str(ladder)) == 2
+    assert "cece.only" in caplog.text
+    assert "--cece-omit" in caplog.text
+    assert not out.exists()
+    # the file-path run imports nothing, so the selection is CECE's own business there
+    assert (
+        run(manifest_file, out, "--ladder", str(ladder), "--catchem-source-files") == 0
+    )
+    cece = yaml.safe_load((out / "cece.yaml").read_text())
+    assert list(cece["nuopc"]["export_fields"]) == ["anthro_NO"]
+
+
+def test_a_failed_generation_leaves_the_directory_as_it_was(
+    manifest_file: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The set is written beside the directory and moved in once every check has passed."""
+    out = tmp_path / "gen"
+    assert run(manifest_file, out) == 0
+    before = {p.name: p.read_bytes() for p in out.iterdir()}
+    assert sorted(before) == sorted(SIX)
+    with monkeypatch.context() as patched:
+        patched.setattr(gc, "validate_cece_file", lambda path: [f"{path}:1: boom"])
+        with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+            # another rung, rejected after its files were written
+            assert run(manifest_file, out, rung="cece_met") == 1
+    rejected = out / "cece.yaml.rejected"
+    assert f"{rejected}:1: boom" in caplog.text
+    assert f"kept as {rejected}" in caplog.text
+    # the rejected file is there to look at; the set is the earlier generation's, byte for byte
+    assert rejected.read_text().startswith(gc.GENERATED_BY)
+    assert {p.name: p.read_bytes() for p in out.iterdir() if p != rejected} == before
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".gen")] == []
+    # a first generation that fails leaves only the rejected file
+    fresh = tmp_path / "fresh" / "gen"
+    with monkeypatch.context() as patched:
+        patched.setattr(gc, "validate_cece_file", lambda _path: ["boom"])
+        assert run(manifest_file, fresh) == 1
+    assert [p.name for p in fresh.iterdir()] == ["cece.yaml.rejected"]
+    # the next generation that passes takes the rejected file away
+    assert run(manifest_file, out) == 0
+    assert sorted(p.name for p in out.iterdir()) == sorted(SIX)
+
+
 def test_cece_omit_leaves_one_import_unconnected(
     manifest_file: Path, tmp_path: Path
 ) -> None:

@@ -37,13 +37,15 @@ class FieldDictionaryFile(Strict):
         description="The file's single top-level key."
     )
 
+    def to_text(self) -> str:
+        """The file's text, as to_yaml writes it."""
+        return yaml.safe_dump(
+            self.model_dump(mode="json", exclude_none=True), sort_keys=False
+        )
+
     def to_yaml(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            yaml.safe_dump(
-                self.model_dump(mode="json", exclude_none=True), sort_keys=False
-            )
-        )
+        path.write_text(self.to_text())
 
 
 def load_field_dictionary(path: Path) -> FieldDictionaryFile:

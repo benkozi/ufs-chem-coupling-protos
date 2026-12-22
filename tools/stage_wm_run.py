@@ -333,12 +333,31 @@ def hosted_rows(request: StageRequest) -> list[dc.HostedImportRow]:
     return rows
 
 
+def reads(request: StageRequest, file: Path) -> bool:
+    """Whether the set names the manifest file: by its absolute path, or relative to the manifest's directory.
+
+    The second is the run directory's own path (`ExtData/...`), the one the generator writes.
+    """
+    path = cy.rooted(file, request.data_root)
+    own = request.manifest.resolve().parent
+    names = {path}
+    if path.is_relative_to(own):
+        names.add(path.relative_to(own))
+    return any(name in names for name in request.data_paths)
+
+
 def require_daily_files(request: StageRequest) -> None:
-    """Every file a daily date-token pattern stands for in this run exists (CECE expands the pattern at run time)."""
+    """Every file a daily date-token pattern the set reads stands for in this run exists.
+
+    CECE expands the pattern at run time. A daily series of the manifest that the set does not name (a rung
+    with a `cece.only` selection) is not this run's.
+    """
     manifest = read_manifest(request)
     for template, categories in manifest.categories_by_file().items():
         first = manifest.categories[categories[0]]
         if first.cadence != "daily" or first.is_point_table:
+            continue
+        if not reads(request, template):
             continue
         for file in first.files_for(manifest.clock):
             path = staged_path(request, file)
@@ -404,6 +423,21 @@ def merged_dictionary(base: Path, fragment: Path | None) -> dc.FieldDictionaryFi
     )
 
 
+def staged_dictionary(request: StageRequest) -> tuple[dc.FieldDictionaryFile, str]:
+    """The run directory's field dictionary, and what it is made of (for a message)."""
+    settings = get_settings()
+    fragment = settings.field_dictionary_fragment_filename
+    has_fragment = request.has(fragment)
+    dictionary = merged_dictionary(
+        repo_path(settings.base_field_dictionary),
+        request.config_set / fragment if has_fragment else None,
+    )
+    made_of = "the base dictionary" + (
+        f" with the set's {fragment}" if has_fragment else ""
+    )
+    return dictionary, made_of
+
+
 def _check_inputs(request: StageRequest) -> None:
     for name in [*request.set_files, request.driver.template]:
         if not (request.config_set / name).is_file():
@@ -442,11 +476,7 @@ def stage(request: StageRequest) -> list[Path]:
         (out / name).symlink_to(target.resolve(), target_is_directory=True)
         written.append(out / name)
     dictionary = out / settings.field_dictionary_filename
-    fragment = settings.field_dictionary_fragment_filename
-    merged_dictionary(
-        repo_path(settings.base_field_dictionary),
-        request.config_set / fragment if request.has(fragment) else None,
-    ).to_yaml(dictionary)
+    staged_dictionary(request)[0].to_yaml(dictionary)
     written.append(dictionary)
     driver = out / settings.wm_run_configure_filename
     driver.write_text(configure)
@@ -471,6 +501,12 @@ def differences(request: StageRequest) -> list[str]:
         found.append(
             f"{driver.name} does not start with the filled {request.driver.template}"
         )
+    dictionary = out / settings.field_dictionary_filename
+    expected, made_of = staged_dictionary(request)
+    if not dictionary.is_file():
+        found.append(f"{dictionary.name} is missing from the run directory")
+    elif dictionary.read_text() != expected.to_text():
+        found.append(f"{dictionary.name} differs from {made_of}")
     for name, target in request.links.items():
         link = out / name
         if not link.is_symlink() or link.resolve() != target.resolve():
