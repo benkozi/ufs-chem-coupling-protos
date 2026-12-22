@@ -627,8 +627,8 @@ CATChem now consumes CECE's emission exports through NUOPC instead of its file r
 
 - **Mapping entries.** `drivers/nuopc/CATChem_field_mapping.yml` gains one optional, advertised rank-3 import per gridded category and variable of the manifest (20: anthro 7, fire 4, gmi 3, dms 1, dust 4, fengsha 1), `standard_name: extemis_<category>_<variable>`, `catchem_var: extemis/<category>/<variable>`, `vertical_axis: level`, the manifest's units. `point` has none.
 - **Pruning.** A `label_RealizeAccepted` specialization removes every optional, advertised import that no provider connected, before NUOPC's generic connected-imports check (`Import Fields not all connected`); the log says `CATChem: RealizeAccepted removed <n> unconnected optional import(s)`. In `proto_met_catchem` that is the 20 emission entries; the five pre-existing optional met imports are covered too.
-- **Binding.** In DataInitialize, after `catchem_nuopc_init`, `catchem_emis_bind_imports` hands every present emission import's pointer (the provider's own memory, reference sharing) to its category's field; a category becomes import-fed only when every field is bound. The run-time met loop skips emission entries. `catchem_emis_update` copies the imports every step (`catchem_emis_copy_imports`) instead of the period-key/read/blend machinery; `catchem_emis_apply`, the vertical distribution and plume rise are unchanged. Log lines: `CATChem: bound emission import extemis_anthro_NO to anthro/NO`, `CATChem: category anthro: 7 field(s) read from NUOPC imports`, `catchem_emis_bind_import: import extemis_gmi_oh not bound: category gmi is not configured or not active`.
-- **Contract.** Every export is rank 3 with the model's `nz` levels (one CECE instance has one `nz`); a surface category's flux is in level 1. CATChem keeps `emission_data(nx, ny, nlev, 1)` for every field: a 2-D category takes the import's level 1 and zero above, a 3-D one every level, flipped only when `reverse_vertical` (CECE delivers bottom-up, so the generator writes `false`). An import with another extent fails by name: `CATChem: emission import <name> has <n> levels on <nx>x<ny>, expected <nlev> on <nx>x<ny>`. No `source_file` is needed on the import path; an unconnected import then fails at the first update (`No valid source file specified for category`).
+- **Binding.** In DataInitialize, after `catchem_nuopc_init`, `catchem_emis_bind_imports` hands every present emission import's pointer (the provider's own memory, reference sharing) to its category's field; a category becomes import-fed only when every field is bound. The run-time met loop skips emission entries. `catchem_emis_update` copies the imports every step (`catchem_emis_copy_imports`; since section 29 it reads them in place and keeps no copy) instead of the period-key/read/blend machinery; `catchem_emis_apply`, the vertical distribution and plume rise are unchanged. Log lines: `CATChem: bound emission import extemis_anthro_NO to anthro/NO`, `CATChem: category anthro: 7 field(s) read from NUOPC imports`, `catchem_emis_bind_import: import extemis_gmi_oh not bound: category gmi is not configured or not active`.
+- **Contract.** Every export is rank 3 with the model's `nz` levels (one CECE instance has one `nz`); a surface category's flux is in level 1. CATChem keeps `emission_data(nx, ny, nlev, 1)` for every field: a 2-D category takes the import's level 1 and zero above, a 3-D one every level, flipped only when `reverse_vertical` (CECE delivers bottom-up, so the generator writes `false`). An import with another extent fails by name: `CATChem: emission import <name> has <n> levels on <nx>x<ny>, expected <nlev> on <nx>x<ny>`. Since section 29 there is no `emission_data` for an import-fed field, an import may also have one level, and the message ends `expected 1 or <nlev> on <nx>x<ny>`. No `source_file` is needed on the import path; an unconnected import then fails at the first update (`No valid source file specified for category`).
 - **Tests.** `tests/CATChem_nuopc_lifecycle_config.yml` activates `extemis` with `anthro` (no `source_file`; `gmi` and `dms` off explicitly, since a category of the emission map without a block is active by default); `nuopc_contract_harness` binds the seven anthro imports in the managed lifecycle, and in its direct part refuses a field with `nz + 1` levels, binds the valid state and checks the copy (level 1 of the import, zero above, shape `nx x ny x nz x 1`). CATChem's GCC CI builds with `CATCHEM_BUILD_NUOPC=OFF`; the NUOPC tests run in the Intel and Docker jobs. Run here (2026-10-28, cloud builder, a scratch stage on the image's `catchem` stage reconfigured with `CATCHEM_BUILD_TESTING=ON`): `nuopc_contract_valid` 1.37 s and `test_nuopc_diag_output` 1.69 s, both passed.
 
 ### Names
@@ -1003,7 +1003,7 @@ A second parameter set, named by the rungs `cece_met_catchem_realistic` and `cat
 | `taxmode: cycle` for the nine HTAP 2010 files, DMS 2011 and the FENGSHA drag 2022; `limit` for GMI | `tools/cece_yaml.py` `stream_timing` decodes a monthly category's explicit time axis: an axis that does not bracket `[start, end]` is a climatology CECE reads by year wrap (`cece_time_indexing.cpp` `find_bracket_impl`: period = span + last interval, about 365 days for a 12-record mid-month axis, so 2021-03-22 resolves between the March and April 2010 records), a bracketing one (GMI, Dec 2020 to Jan 2022) keeps `limit`; the analytic monthly axis (the start year) stays `limit` |
 | `cadence: series`, `taxmode: extend`, `levels: 1` for the timeless FENGSHA soil file | AMIO describes a variable without a time dimension as one record and CECE serves it as `single record` |
 | `mapalgo: nn` for `dust` and `fengsha` | the manifest's `cece_mapalgo` of `neareststod`, now exercised on the host-block path for the first time |
-| `CATChem_new_config.yml`: `reverse_vertical: true` for `gmi` | derived from the manifest's `level_order: top_down`; CATChem's import copy flips a 3-D field when set (`catchem_emis_copy_imports`, `catchem_emis_mod.F90:742`), CECE copies levels in file order; the analytic `gmi` (`bottom_up`) stays `false` |
+| `CATChem_new_config.yml`: `reverse_vertical: true` for `gmi` | derived from the manifest's `level_order: top_down`; CATChem's import copy flips a 3-D field when set (`catchem_emis_copy_imports`, `catchem_emis_mod.F90:742`; since section 29 the shared emission step, `catchem_emis_apply_field`), CECE copies levels in file order; the analytic `gmi` (`bottom_up`) stays `false` |
 | `CATChem_new_config.yml`: `scale_factor: 0.7778`, `plume_rise: sofiev` for `fire`; `volcano` and `point` inactive | the production config |
 | two `met_hosted_imports::` rows (the rung's `hosted_imports`, written by staging) | the conservation checks of the daily and the timeless path |
 | `cece.yaml`: `tintalgo: nearest` for `anthro1`, `anthro2`, `ship` and `gmi`, `linear` for the rest | CATChem's `time_interpolation` per category: without the key CATChem holds the record of the current period (the production log opened the 22 March CEDS file at 06Z and the 23 March file at midnight, never two at once; GMI is a monthly step). With CECE's `time_label: auto` a midnight-stamped daily record is held for the day it opens, so `nearest` switches at 00Z exactly as CATChem does. Blending them, as the first version did, would differ from `catchem_control` by construction |
@@ -1978,7 +1978,7 @@ Issue #30 brings CATChem's CCPP pathway into the prototypes in seven steps. This
 | --- | --- |
 | Branch | `benkozi/CATChem@feature/cece-coupling-ccpp`, cut from `feature/cece-coupling-proto` at `9e8085c4` |
 | Merge commit | `fdb6acc0` (parents `9e8085c4` and `bbakernoaa/CATChem@feat/catchem_ccpp` `a45a6478`) |
-| Pinned commit | `0eb52fe0` (the merge plus one commit of build fixes) |
+| Pinned commit | `0eb52fe0` (the merge plus one commit of build fixes); `7153c0fd` since section 29 (the shared emission step) |
 | What it brings | `drivers/ccpp` (the lifecycle scheme, one driver per process, `catchem_apply_tendency`, the context, layout, conversion and adapter modules, their `.meta` files), `src/api/CATChem_CCPP_Context.F90`, and the fork's changes to `drivers/nuopc` and the C++ core |
 | MUSICA | `src/external/musica` at `31bd9aa0`, the pin of `ufs-community/CATChem@develop` and of the fork (the prototypes' branch had `9a5768c6`) |
 
@@ -2481,3 +2481,136 @@ Cloud builder amd64 node unless noted; 6 PETs, C48, 127 levels, 720 s steps.
 - The run itself in the local image: the realistic inventories are NetCDF, which Rosetta cannot read through the image's HDF5. Generation, staging and the build were run there.
 - The cause of the `gmi` and `dms` errors (above).
 - Nothing was pushed.
+
+## 29. CATChem through CCPP, step 5: the shared emission step (issue #30, 2026-12-22)
+
+CATChem's emission step no longer lives in the NUOPC cap. It is one module of plain arrays that the cap calls now and the CCPP emission scheme of step 6 will call, and the cap reads an emission import where CECE wrote it instead of keeping its own copy. No prototype input, rung or tolerance changes: this step is a CATChem change (`extern/CATChem`, branch `feature/cece-coupling-ccpp`, commit `7153c0fd`) and the pin that follows it.
+
+| | |
+| --- | --- |
+| Module | `extern/CATChem/drivers/shared/catchem_emis_apply_mod.F90` (module `catchem_emis_apply_mod`): no ESMF, no CCPP, no C binding |
+| Built into | `catchem_utilities` (`src/external/CMakeLists.txt`), beside `catchem_emis_time_mod`, the other pure emission helper; `cc_nuopc`, `NUOPC_CATChem_cap`, CATChem's CCPP interface and the prototypes' `proto_ccpp` already link it |
+| Unit test | `extern/CATChem/tests/test_emis_apply.f90` (`add_fortran_test(test_emis_apply)`) |
+| Cap | `drivers/nuopc/catchem_emis_mod.F90`: `catchem_emis_apply` is the glue, `catchem_emis_copy_imports`, `distribute_emissions_vertical` and `apply_biomass_diurnal` are gone from it |
+| Unchanged | every prototype file, rung, generated input and tolerance |
+
+### The entry point
+
+```fortran
+call catchem_emis_apply_field(rule, ntarget, targets, ncol, nz, nlev, flux, delp, airden, dt, &
+   hour, minute, second, ntrac, chem, work, rc, msg, pblh, lon, lat, rh, bb_factor)
+```
+
+| Argument | What it is |
+| --- | --- |
+| `rule` (`catchem_emis_rule_t`) | how the field is applied: `units`, `vertical_dist`, `apply_method`, `category_scale`, `global_scale`, `surface_only`, `reverse_vertical`, `diurnal_bb`, `use_oc_fbb`; `category` and `field` are for the messages |
+| `targets(ntarget)` (`catchem_emis_target_t`) | the tracers the field maps to: `index` into `chem`'s last dimension, `scale`, `is_gas`, `mw`, `mie_name`, `name` |
+| `flux(ncol, nlev)`, `intent(in)` | the field, read in place; `nlev` is the field's own level count, 1 or `nz` |
+| `delp(ncol, nz)`, `airden(ncol, nz)`, `intent(in)` | layer pressure thickness and dry air density |
+| `dt`; `hour`, `minute`, `second` | the step and the time of day as integers (the diurnal cycle) |
+| `chem(ncol, nz, ntrac)`, `intent(inout)` | the tracers |
+| `work(ncol, nz)` | the caller's scratch: the scaled, distributed flux of the field in hand |
+| `rc`, `msg` | `CC_FAILURE` and the reason, with nothing written; or `CC_SUCCESS` and a warning the caller logs |
+| `pblh`, `lon`, `lat`, `rh` (optional) | what a vertical distribution, the diurnal cycle and the limiter need; absent, that part is skipped as before |
+| `bb_factor` (optional procedure) | the biomass-burning limiter, interface `catchem_emis_bb_factor_i` |
+
+Level 1 is the surface for every array. Every real is `catchem_emis_kind` (8 bytes): the kind of the core's buffers, of an `ESMF_KIND_R8` import and of `kind_phys`.
+
+What it does, in order: scale the flux into `work`; apply the diurnal cycle to the surface level; distribute a surface flux in the vertical; then, per target, clear the tracer for a `replace` rule and add (or set) the flux in the target's units. `catchem_emis_distribute_vertical` and `catchem_emis_biomass_diurnal` are public too and take the same plain arrays.
+
+A field of one level and a surface category in an `nz`-level field give the same tracers bit for bit (the unit test compares them with `==`). The levels a surface flux never reaches are not visited: without a vertical distribution the conversion loop runs over level 1 only, where the cap looped over all `nz` levels of zeros for every mapped species.
+
+### Three choices that differ from the task document
+
+- **Explicit-shape arrays, not `flux(:,:)`.** The dummies are `flux(ncol, nlev)`, `chem(ncol, nz, ntrac)` and so on. A caller then passes a rank-3 block (`emission_data(:,:,:,1)`, an `nx` x `ny` x `nlev` import) as columns by sequence association, and no remapping pointer is needed inside the module.
+- **The biomass-burning limiter stays in the cap, behind a procedure argument.** `compute_bb_emission_factor` calls the C++ core's optics tables (`run_emission_mie_factor`) and owns the cap's Mie handle. The module is in `catchem_utilities`, which CATChem's libraries link after the C++ core, so a call from it back into the core would depend on link order. The cap passes its routine as `bb_factor`; that routine now receives columns by levels, the layout the core reads, and no longer repacks the flux and the humidity.
+- **The module is built into `catchem_utilities`, not into each driver.** One compile, one `.mod`, and the prototypes' host library (which compiles CATChem's CCPP drivers beside `cc_nuopc`) cannot get a second copy of the module.
+
+### The cap reads imports in place
+
+| Before | Now |
+| --- | --- |
+| `catchem_emis_init` allocates `emission_data(nx, ny, nz, 1)` for every field | the same, and `catchem_emis_bind_import` releases it for a field it binds |
+| every step `catchem_emis_copy_imports` copies each import into `emission_data` (level 1 and zeros above for a surface category) | no copy: `import_cols`, the import's own memory as `nx*ny` by levels, is the `flux` argument |
+| `catchem_emis_apply` copies `emission_data` into `emission_flux(nx, ny, nz)` and works there | `work(ncol, nz)` holds the scaled flux; for a surface field without a vertical distribution only its level 1 is written |
+| the meteorology is converted with `real(f_airden, fp)` at each call | the state manager's buffers are passed as they are |
+| one tracer pointer fetched per field and species | the tracer buffer (`ncol` x `nz` x species, one host array in the core) fetched once per category |
+| an import must have `nz` levels | one level or `nz` |
+
+An import-fed field has no `emission_data`. The two other readers of that array follow: the diagnostics writer (`catchem_emis_write_diagnostics`) writes an import-fed field from the import, and the dust static fields (`bind_static_field_data`, the `MET_CLAYFRAC`, `MET_SANDFRAC`, `MET_SSM`, `MET_RDRAG` and `MET_USTAR_THRESHOLD` targets) take the import's surface level. A file-fed category is untouched up to the call: its `emission_data` is the `flux` argument, with `surface_only` and `reverse_vertical` off because the readers have already done both.
+
+`import_cols` is made at bind time with `c_f_pointer(c_loc(fptr(first element)), ..., [nx*ny, nl])`, after `is_contiguous(fptr)` is checked; an import that is not contiguous in memory is refused by name rather than copied.
+
+### Memory and copies
+
+What a levels-deep array per emission field costs on one PET at C48, 6 PETs, 127 levels: 2304 x 127 x 8 bytes = 2.3 MB.
+
+| Per import-fed field | Before | Now |
+| --- | --- | --- |
+| for the whole run | `emission_data(nx, ny, nz, 1)`, allocated at initialization: one levels-deep copy | nothing: the import's own memory is read |
+| per step, while its category is applied | `emission_flux(nx, ny, nz)`, a second levels-deep array, allocated and freed per field | `work(ncol, nz)`, allocated once per category and reused by its fields |
+| copies of the field per step | two (import to `emission_data`, `emission_data` to `emission_flux`) | none; the scaled flux is written to `work`, level 1 only for a surface field without a vertical distribution |
+
+The copy that lasted was the one made at initialization, not the per-step copy: `catchem_emis_init` sizes `emission_data` for every configured field before it is known which are imports. `catchem_emis_bind_import` now releases it (with `emission_data_model` and the two interpolation buffers) for a field it binds. Expected saving: 20 fields x 2.3 MB = 45,720 KB on the analytic set, 33 fields = 75,437 KB on the realistic set, half of each at 12 PETs. Measured below: 45,392 KB, 81,236 KB and 21,492 KB.
+
+The memory ceiling of `cece_met_catchem` and its realistic run stays at 1,200,000 KB. The tracers are still CATChem's own copy of MET's (the cap's `chem_buffer`), and a file-fed category still holds its `emission_data`: neither is this step's subject.
+
+### Tests
+
+| Test | Where | What it holds |
+| --- | --- | --- |
+| `test_emis_apply` | CATChem, `add_fortran_test` | 11 groups on 3 columns and 4 levels of 50 m, hand-computed: a one-level field; the two scales; a surface category in an `nz`-level field equal to the one-level field bit for bit; a 3-D field and `reverse_vertical`; a gas and an aerosol target; `replace`; `mol/mol`, `1/cm3`, the DMS and fill-value guards, unknown units; `P100`, `P500`, `Ppbl`, `aviation_lto`, a missing PBLH, an unknown option; the diurnal cycle (flat above 50 degrees, afternoon peak in the tropics, daily mean kept); the limiter (applied to `oc`, not to `bc`; a failing one retains the emission); a field with 2 of 4 levels and a target outside the tracer array refused with nothing written |
+| `nuopc_contract_valid` (`tests/nuopc_contract_harness.F90`) | CATChem | changed: an import with one level is accepted and read as one level; an import-fed field has no `emission_data`, and a value written through the ESMF pointer is seen through `import_cols`; `nz + 1` levels are still refused |
+| the three prototypes | `tools/ci.sh test ci` | unchanged tests at unchanged tolerances |
+
+### Messages
+
+| Where | Message |
+| --- | --- |
+| cap, bind | `CATChem: emission import <name> has <n> levels on <nx>x<ny>, expected 1 or <nlev> on <nx>x<ny>` (was `expected <nlev>`) |
+| cap, bind | `CATChem: emission import <name> is not contiguous in memory, so it cannot be read in place` |
+| shared step (error) | `emission field <category>/<field> has <n> levels, expected 1 or <nz>` |
+| shared step (error) | `emission target <species> of <category>/<field> has tracer index <i>, outside 1 to <ntrac>` |
+| shared step (warning) | `Missing PBLH for vertical distribution`; `Unrecognized vertical_dist option: <option>; skipping vertical distribution`; `Unrecognized emission field units: <units>` (once per field, where the cap logged it per cell); `Mie fire limiter unavailable for target <species> (emission retained)` |
+
+The cap logs an error or a warning of the shared step with the prefix `catchem_emis_apply: `.
+
+### Measured (2026-12-22)
+
+Cloud builder amd64 node unless noted; 6 PETs, C48, 127 levels, 720 s steps, the day (120 steps). "Step 4 pin" is the same checkout with `extern/CATChem` at `0eb52fe0` and nothing else changed, built and run for this comparison.
+
+| Check | Result |
+| --- | --- |
+| `tools/ci.sh test ci`, step 5 before the bind-time release | **119 of 119 in 585.5 s** (13 min 5 s with the image build). No test, input or tolerance was edited. Also the first whole-label pass since section 28's one-line count fix |
+| `tools/ci.sh test ci -R met_catchem`, the final tree | **55 of 55 in 448.8 s** (10 min 24 s with the image build) |
+| `tools/ci.sh test ci -R met_catchem`, step 4 pin | 55 of 55 in 470.7 s |
+| tracer totals, final tree against step 4 pin | `met_tracer_totals.yaml` **byte-identical in all 7 runs** (`cmp`): `met_catchem` at 6 and 12 PETs, its two-hour `removal` and `ccpp` runs, `cece_met_catchem` at 6 and 12 PETs and on the realistic set. 14 tracers, 120 output times (10 for the two-hour runs), 17 significant digits; all 14 are nonzero in the `cece_met_catchem` runs. The run before the bind-time release is byte-identical too |
+| resident memory per PET at the end, `cece_met_catchem` realistic | step 4 pin 826,548 KB, now **745,312 KB** (-81,236); peak 879,040 to 797,892 KB |
+| the same, analytic set | 617,928 to **572,536 KB** (-45,392); peak 681,696 to 634,156 KB; after initialization 327,592 to 283,148 KB |
+| the same, analytic set, 12 PETs | 427,468 to 405,976 KB (-21,492) |
+| the same, `met_catchem` (file-fed, no import) | 298,204 and 298,604 KB: unchanged |
+| the same, step 5 before the bind-time release, realistic | 825,004 KB: the per-step copy alone saved nothing that lasts |
+| run time, `proto_cece_met_catchem` | step 4 pin 90.9 s; step 5 84.3 and 84.0 s (two runs) |
+| run time, `proto_cece_met_catchem_realistic` | 93.0 s; 82.7 and 82.9 s |
+| run time, `proto_cece_met_catchem_np12` | 77.3 s; 71.6 and 71.6 s |
+| run time, the runs without imports | `proto_met_catchem` 49.0 s and 48.9 s; `proto_met_catchem_ccpp` 67.6 s and 67.7 s: unchanged, so the builder's timing is steady enough to read the three lines above |
+| CATChem's own tests, local image (GCC 13, Rosetta), CATChem configured with `CATCHEM_BUILD_TESTING=ON` | `ctest -R "test_emis_apply\|test_emis_time\|nuopc_contract\|nuopc_emis_source\|nuopc_diag\|nuopc_transform"` **14 of 14** |
+| CATChem build, local image | exit 0 with `CATCHEM_WARNINGS_AS_ERRORS=ON`; `libcc_nuopc.a` has no `catchem_emis_copy_imports`, `libcatchem_utilities.a` has `catchem_emis_apply_field` |
+| `test_emis_apply` alone, `gfortran -Wall -Wextra -fcheck=all` | red before the module existed (does not compile), then `All shared emission step tests passed!` |
+| CATChem's pre-commit hooks on the 8 files (`uvx pre-commit run --files`) | clean, no file modified |
+| `uv run pytest tools/tests --cov` (this Mac) | 449 passed, 100% |
+| `pre-commit run --all-files` (this Mac) | clean |
+| cloud builder time used by this step | three runs and three builds that failed within a minute, 36 minutes |
+
+The realistic run's saving is 5.8 MB more than the 33 arrays; the rest is not attributed (the per-field `emission_flux` no longer allocated is the candidate).
+
+To repeat the comparison: copy the checkout with `extern/CATChem` at the older commit, run the same `tools/ci.sh test ci -R met_catchem` there, and `cmp` the `met_tracer_totals.yaml` files under `build/ci-out/ci/build/protos/`. The image's CATChem build tree is a cache keyed on the toolchain, and `make` goes by file times: sources restored with their old times (`git archive | tar`) are not recompiled over a newer build, so `touch` the files that differ. A `git checkout` sets new times and has no such trouble.
+
+### Not run
+
+- **Run B on Gaea C7** (the assay's `baseline-comparison.csv` for `catchem_control`, this commit against step 1's): not runnable from here. The comparison above is its stand-in on the prototypes' own runs.
+- CATChem's whole test suite: the 14 tests above are the ones that reach the emission code. The image builds CATChem with `CATCHEM_BUILD_TESTING=OFF`.
+- An Intel build; `USE_REAL4` (the `#ifdef` branch of the cap's file-fed call compiles only there); the `c96`, `wm`, `profile`, `ccpp` and `local` labels.
+- A point-source category (`catchem_emis_apply_points`): it is file-fed, was not moved, and no prototype has one.
+- A profile: the run-time difference is read from CTest's wall times only.
+- Nothing was pushed. `extern/CATChem` points at a commit that exists only in this checkout until `feature/cece-coupling-ccpp` is pushed to the fork.

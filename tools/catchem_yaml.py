@@ -538,7 +538,7 @@ def extemis_block(
             diurnal_bb=cat_defaults.diurnal_bb or None,
             use_oc_fbb=cat_defaults.use_oc_fbb or None,
             apply_method=cat_defaults.apply_method,
-            # the import copy flips a 3-D field when set (catchem_emis_copy_imports): a top-down file needs it
+            # the shared emission step flips a 3-D import when set (catchem_emis_apply_field): a top-down file needs it
             reverse_vertical=category.level_order == "top_down",
             diagnostics=cat_defaults.diagnostics,
         )
