@@ -160,11 +160,11 @@ if(EXISTS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest_realistic.yaml)
       WRITE ${CMAKE_CURRENT_BINARY_DIR}/log_met_catchem_ccpp${suffix}.spec
       "require driver: MET hosts the CCPP suite met_catchem_ccpp, CATChem config CATChem_new_config.yml
 count 6 PET[0-9]+ +MET: CCPP host, removed [0-9]+ unconnected exports and kept 1
-count 6 PET[0-9]+ +MET: CCPP host started on 2304 columns x 127 layers, config CATChem_new_config.yml: suite met_catchem_ccpp groups catchem1,catchem2: 23 CATChem species, 23 constituents, 14 of 15 host tracers exchanged
+count 6 PET[0-9]+ +MET: CCPP host started on 2304 columns x 127 layers, config CATChem_new_config.yml: suite met_catchem_ccpp groups catchem1,catchem2: 23 CATChem species, 23 constituents, 19 of 20 host tracers exchanged
 require MET: run phase phase1 \\(exports filled\\) first entered at 2021-03-22T06:00:00
 require MET: run phase phase2 \\(tracers taken, hosted imports totalled\\) first entered at 2021-03-22T06:00:00
 grow MET: tracer seas3 area-weighted sum ([0-9.E+-]+) at
-require MET: wrote met_tracer_totals.yaml with ${steps} records of 14 tracers
+require MET: wrote met_tracer_totals.yaml with ${steps} records of 19 tracers
 count 6 PET[0-9]+ +MET: CCPP host stopped suite met_catchem_ccpp
 forbid ERROR
 "
@@ -195,7 +195,7 @@ forbid ERROR
       met_catchem_ccpp${suffix}_totals_match_the_cap
       PROPERTIES
         FIXTURES_REQUIRED "${_both}"
-        PASS_REGULAR_EXPRESSION "5 of 14 tracers are non-zero"
+        PASS_REGULAR_EXPRESSION "5 of 19 tracers are non-zero"
         FAIL_REGULAR_EXPRESSION "above --rtol|above --atol"
         LABELS ${label}
         TIMEOUT 120

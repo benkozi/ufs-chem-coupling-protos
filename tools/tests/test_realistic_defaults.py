@@ -580,6 +580,20 @@ def test_real_file_quirks(inputs: dict[str, Path]) -> None:
                 stats=stats(0.2, 0.7) | {"fill_fraction": 0.77},
                 units="-",
             ),
+            # the two FENGSHA inputs whose file flags the cells that do not erode (999 and 10)
+            "uthres": variable(
+                ["lat", "lon"],
+                [18, 36],
+                stats=stats(550.131, 999.0) | {"min": 0.18593262135982513},
+                units="-",
+            ),
+            "drag": variable(
+                ["lat", "lon"],
+                [18, 36],
+                stats=stats(8.0283, 10.0) | {"min": 0.001},
+                units="-",
+            ),
+            "uthres_bare": variable(["lat", "lon"], [18, 36], units="-"),
         },
     )
     doc["files"].append(dust)
@@ -614,7 +628,25 @@ def test_real_file_quirks(inputs: dict[str, Path]) -> None:
                 "units": "1",
                 "scale": [1.0],
                 "map": ["MET_CLAYFRAC"],
-            }
+            },
+            "uthres": {
+                "long_name": "Friction Velocity Threshold",
+                "units": "1",
+                "scale": [1.0],
+                "map": ["MET_USTAR_THRESHOLD"],
+            },
+            "drag": {
+                "long_name": "Drag Partition",
+                "units": "1",
+                "scale": [1.0],
+                "map": ["MET_RDRAG"],
+            },
+            "uthres_bare": {
+                "long_name": "A threshold the headers have no statistics for",
+                "units": "1",
+                "scale": [1.0],
+                "map": ["MET_USTAR_THRESHOLD"],
+            },
         }
     }
     inputs["map"].write_text(yaml.safe_dump(emission_map))
@@ -638,6 +670,34 @@ def test_real_file_quirks(inputs: dict[str, Path]) -> None:
         units="hours since 2018-01-01", values=[0.0, 744.0]
     )
     assert dust_cat.layout.time_bearing_sibling == "albedo_drag"
+    # A flagged FENGSHA input is not mean plus peaks (no cell could emit): every land cell erodes. The
+    # threshold is the scraped minimum, the drag partition a value inside the scheme's range, no sources.
+    clay = dust_cat.variables["clayfrac"]
+    assert (clay.background, len(clay.sources)) == (0.2, 3)
+    uthres = dust_cat.variables["uthres"]
+    assert (uthres.background, uthres.sources) == (0.185933, [])
+    drag = dust_cat.variables["drag"]
+    assert (drag.background, drag.sources) == (rd.ERODIBLE_DRAG_PARTITION, [])
+    assert rd.ERODIBLE_DRAG_PARTITION == 0.9
+    # without statistics there is no minimum to take: the analytic magnitudes, as for any such variable
+    bare = dust_cat.variables["uthres_bare"]
+    assert bare.background == 0.0
+    assert bare.sources[0].amplitude == rd.FALLBACK_AMPLITUDE
+    # inventories that feed a dust scheme give the host its five dust bins, after the analytic base's tracers
+    base_met = mf.ManifestDefaults.from_yaml(inputs["base"]).met
+    assert defaults.met.tracers[: len(base_met.tracers)] == base_met.tracers
+    assert [
+        (t.name, t.units) for t in defaults.met.tracers[len(base_met.tracers) :]
+    ] == [(f"dust{i}", "ug/kg") for i in range(1, 6)]
+    # and an arid soil: under the base's 0.25 the moisture correction keeps every cell below its threshold
+    assert base_met.soil_moisture == 0.25
+    assert defaults.met.soil_moisture == rd.ARID_SOIL_MOISTURE == 0.05
+    assert (
+        defaults.met.model_copy(
+            update={"tracers": base_met.tracers, "soil_moisture": 0.25}
+        )
+        == base_met
+    )
     assert dust_cat.variables["clayfrac"].units == "-"
     # 77 % of the real clay fraction is fill (the ocean): the synthetic field is missing where masked
     assert dust_cat.variables["clayfrac"].missing_where_masked
@@ -672,10 +732,12 @@ def test_real_file_quirks(inputs: dict[str, Path]) -> None:
 # (python 3.14.7, 26 files described, statistics for every variable), then formatted by yamlfix as pre-commit
 # does (magnitudes are rounded to six significant digits so the formatter leaves every value as it is). A change
 # to the scrape, the builder or the analytic base changes these digests on purpose (issue #18: daily_padding_days 1;
-# the move to CECE's date tokens: daily_days_before 0 and daily_days_after 1, the days Ursa's ExtData holds).
-REALISTIC_DIGEST = "881ad8ffdcc6c1152b88fc1f1ba93d36e555214cd5809ca2e04a8c2e3e04faa7"
+# the move to CECE's date tokens: daily_days_before 0 and daily_days_after 1, the days Ursa's ExtData holds;
+# issue #30: the two flagged FENGSHA inputs mocked erodible everywhere, an arid soil moisture, and the five dust
+# bins as host tracers).
+REALISTIC_DIGEST = "31070ca18eeee9bf7192b9973b07d5ed354c705379f368f7bd55dcbeb8822503"
 REALISTIC_FILE_DIGEST = (
-    "fb661d6a3abe0baf8f5819aad1cbc624a1f17199dedbfdd647c1ada30bf55cb5"
+    "16a87b27b093649af12c127d823f40ba0a72d20553e57294e900f3a3c6cfd461"
 )
 CATCHEM_CONFIG_PATH = Path(
     "extern/CATChem/tests/Configs/Default/CATChem_new_config.yml"
@@ -703,6 +765,15 @@ def test_checked_in_realistic_defaults_are_pinned_and_regenerate_identically(
     assert len(defaults.categories["gmi"].layout.lev_values) == 127
     assert defaults.categories["dust"].layout is not None
     assert not defaults.categories["dust"].layout.time_dimension
+    # the two flagged FENGSHA inputs: erodible on every land cell and constant in time, so the dust scheme emits
+    uthres = defaults.categories["dust"].variables["uthres"]
+    assert (uthres.background, uthres.sources) == (0.185933, [])
+    drag = defaults.categories["fengsha"].variables["PC"]
+    assert (drag.background, drag.sources, drag.seasonal) == (0.9, [], None)
+    assert defaults.categories["fengsha"].cadence == "monthly"
+    assert [t.name for t in defaults.met.tracers[-5:]] == list(rd.DUST_TRACERS)
+    assert len(defaults.met.tracers) == 20
+    assert defaults.met.soil_moisture == 0.05
     assert all(not c.file.is_absolute() for c in defaults.categories.values())
     assert all(str(c.file).startswith("ExtData/") for c in defaults.categories.values())
     # the daily files Ursa's ExtData holds for the test (listed 2026-12-10): 22, 23 and 24 March, not the 21st

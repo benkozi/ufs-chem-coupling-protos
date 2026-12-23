@@ -463,7 +463,8 @@ count 6 PET[0-9]+ +MET: CCPP emission list holds 33 fields, each the provider's 
 count 6 PET[0-9]+ +MET: CCPP host started on 2304 columns x 127 layers, config CATChem_new_config.yml: suite ${_ctl_set} groups catchem1,catchem2: [0-9]+ CATChem species
 count 6 PET[0-9]+ +MET: imports checked at phase1's time, 33 at 2021-03-22T06:00:00
 grow MET: tracer so2 area-weighted sum ([-+0-9.E]+) at
-require MET: wrote met_tracer_totals.yaml with ${steps} records of 14 tracers
+require MET: wrote met_tracer_totals.yaml with ${steps} records of 19 tracers
+grow MET: tracer dust1 area-weighted sum ([-+0-9.E]+) at
 count 6 PET[0-9]+ +MET: CCPP host stopped suite ${_ctl_set}
 forbid ERROR
 "
@@ -509,3 +510,102 @@ endfunction()
 # Label ci runs the first two hours (10 steps); label wm runs the day, beside the cap's set.
 ccpp_control("" ci 10 1200 ${_ctl_ceiling_kb} HOURS 2)
 ccpp_control(_day wm ${_all_steps} 3600 ${_ctl_day_ceiling_kb})
+
+# --- the two control sets against each other ---------------------------------------------------------------
+# The same science config, inventories and meteorology through the cap (catchem_cece_control) and through CCPP
+# (catchem_ccpp_cece_control): MET's tracer totals, tracer by tracer at every step. This is the comparison that
+# reaches dust, wet deposition and the two chemistry schemes; the pairs above and in protos/met_catchem do not.
+# The pathways run the processes in different orders (the cap follows the config's run_phases: seasalt, dust,
+# carbchem, settling, drydep, so4chem, wetdep; the suite runs seasalt, dust, wetdep, settling, drydep, so4chem,
+# carbchem), so the totals are not expected to agree to rounding.
+#
+# Measured over the two hours on the cloud builder, 2026-12-22 (runbook.md section 30): dust 1.783e-4 on all
+# five bins, so2 9.094e-5, so4 6.412e-5, no3 and oh 1.036e-5, h2o2 1.028e-5, sea salt and the carbon tracers
+# 2.8e-6 to 2.9e-6. Dust emission is proportional to the surface air density, which the two pathways compute
+# with different dry-air gas constants (287.0 through the cap, 287.05 in catchem_ccpp_conversion.F90: 1.74e-4);
+# 1.036e-5 is the dry-air molar mass (28.9644 against 28.9647). The so2 and so4 differences and the 2.8e-6 are
+# not attributed. The tolerance is the largest measured difference with half as much again; the day (label wm)
+# is registered and has not been run, so it may need its own value.
+set(PROTOS_CCPP_CONTROL_TOTALS_RTOL 3e-4 CACHE STRING "Relative tolerance of the no-CHM control run's tracer totals against the cap's control run")
+# All of them: the fourteen of the analytic set and the five dust bins the realistic set adds, which are
+# non-zero only because the dust scheme emits on the mock soil (tools/realistic_defaults.py).
+set(PROTOS_CCPP_CONTROL_TOTALS_NONZERO 19 CACHE STRING "How many of MET's tracers are non-zero in the control runs")
+
+# The cap's set for the same two hours. Its day is protos/cece_met_catchem's run under label wm.
+set(_ctl_cap_set catchem_cece_control)
+set(_run_ctl_cap ${CMAKE_CURRENT_BINARY_DIR}/run_wm_${_ctl_cap_set}_cap_np6)
+protos_rung_run(
+  NAME wm_${_ctl_cap_set}_cap
+  RUNG ${_ctl_cap_set}
+  SET configs/wm/${_ctl_cap_set}
+  RESOLUTION C48_realistic
+  RUN_DIR ${_run_ctl_cap}
+  PETS 6
+  HOURS 2
+  PASS "wm_${_ctl_cap_set}: completed 10 steps"
+  FAIL NONE
+  TEE wm_stdout.txt
+  FIXTURES mockdata_realistic
+  LABELS ci
+  TIMEOUT 600
+)
+set_tests_properties(proto_wm_${_ctl_cap_set}_cap PROPERTIES ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:")
+file(
+  WRITE ${CMAKE_CURRENT_BINARY_DIR}/stdout_wm_${_ctl_cap_set}_cap.spec
+  "forbid CATChem ERROR
+forbid ERROR LOCATION
+require wm_${_ctl_cap_set}: completed 10 steps
+"
+)
+add_test(
+  NAME stdout_wm_${_ctl_cap_set}_cap
+  COMMAND
+    ${CMAKE_COMMAND} -DRUN_DIR=${_run_ctl_cap} -DFILES=wm_stdout.txt
+    -DSPEC=${CMAKE_CURRENT_BINARY_DIR}/stdout_wm_${_ctl_cap_set}_cap.spec -P ${_log_check}
+)
+set_tests_properties(
+  stdout_wm_${_ctl_cap_set}_cap
+  PROPERTIES FIXTURES_REQUIRED wm_${_ctl_cap_set}_cap_run LABELS ci TIMEOUT 120
+)
+
+# ccpp_control_totals(<suffix> <label> <cap run directory> <cap run fixture>): the comparison and its failure case.
+function(ccpp_control_totals suffix label cap_run cap_fixture)
+  set(
+    _totals
+    ${UV_EXECUTABLE} run --no-sync python -m tools.check_tracer_totals --expected ${cap_run} --actual
+    ${CMAKE_CURRENT_BINARY_DIR}/run_wm_${_ctl_set}${suffix}_np6
+  )
+  set(_both "${cap_fixture};wm_${_ctl_set}${suffix}_run")
+  add_test(
+    NAME wm_${_ctl_set}${suffix}_totals_match_the_cap
+    COMMAND ${_totals} --rtol ${PROTOS_CCPP_CONTROL_TOTALS_RTOL}
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+  )
+  set_tests_properties(
+    wm_${_ctl_set}${suffix}_totals_match_the_cap
+    PROPERTIES
+      FIXTURES_REQUIRED "${_both}"
+      PASS_REGULAR_EXPRESSION "${PROTOS_CCPP_CONTROL_TOTALS_NONZERO} of [0-9]+ tracers are non-zero"
+      FAIL_REGULAR_EXPRESSION "above --rtol|above --atol"
+      LABELS ${label}
+      TIMEOUT 120
+  )
+  add_test(
+    NAME wm_${_ctl_set}${suffix}_totals_differ_at_zero_tolerance
+    COMMAND ${_totals} --rtol 0
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+  )
+  set_tests_properties(
+    wm_${_ctl_set}${suffix}_totals_differ_at_zero_tolerance
+    PROPERTIES
+      FIXTURES_REQUIRED "${_both}"
+      PASS_REGULAR_EXPRESSION "[a-z0-9]+ differs by [0-9.e+-]+ at 2021-03-2[23]T[0-9:+]+ \\(expected [0-9.e+-]+, actual [0-9.e+-]+\\), above --rtol 0.000e\\+00"
+      LABELS ${label}
+      TIMEOUT 120
+  )
+endfunction()
+
+ccpp_control_totals("" ci ${_run_ctl_cap} wm_${_ctl_cap_set}_cap_run)
+ccpp_control_totals(
+  _day wm ${PROJECT_BINARY_DIR}/protos/cece_met_catchem/run_wm_${_ctl_cap_set}_np6 wm_${_ctl_cap_set}_run
+)

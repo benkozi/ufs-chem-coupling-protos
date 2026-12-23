@@ -877,24 +877,10 @@ categories:
       PC:
         units: count
         long_name: Protrusion Coefficient
-        background: 8.02828
-        sources:
-          - lon: 40.0
-            lat: 25.0
-            sigma_deg: 15.0
-            amplitude: 1.97172
-          - lon: -80.0
-            lat: 5.0
-            sigma_deg: 15.0
-            amplitude: 1.97172
-          - lon: 135.0
-            lat: -25.0
-            sigma_deg: 15.0
-            amplitude: 1.97172
+        background: 0.9
+        sources: []
         diurnal:
         seasonal:
-          relative_amplitude: 0.3
-          peak_month: 7
         vertical:
         missing_where_masked: false
     layout:
@@ -1466,20 +1452,8 @@ categories:
       uthres:
         units: '-'
         long_name: threshold velocity u*t
-        background: 550.131
-        sources:
-          - lon: 40.0
-            lat: 25.0
-            sigma_deg: 15.0
-            amplitude: 448.869
-          - lon: -80.0
-            lat: 5.0
-            sigma_deg: 15.0
-            amplitude: 448.869
-          - lon: 135.0
-            lat: -25.0
-            sigma_deg: 15.0
-            amplitude: 448.869
+        background: 0.185933
+        sources: []
         diurnal:
         seasonal:
         vertical:
@@ -1524,7 +1498,7 @@ met:
   tropopause_level: 90
   zonal_wind_amplitude_m_s: 25.0
   pbl_height_m: 800.0
-  soil_moisture: 0.25
+  soil_moisture: 0.05
   land_use_class: 1
   diurnal_amplitude_k: 5.0
   diurnal_peak_local_hour: 14.0
@@ -1577,4 +1551,14 @@ met:
     - name: bc1
       units: ug/kg
     - name: bc2
+      units: ug/kg
+    - name: dust1
+      units: ug/kg
+    - name: dust2
+      units: ug/kg
+    - name: dust3
+      units: ug/kg
+    - name: dust4
+      units: ug/kg
+    - name: dust5
       units: ug/kg

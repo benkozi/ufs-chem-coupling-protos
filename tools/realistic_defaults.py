@@ -55,6 +55,26 @@ SIGNIFICANT_DIGITS = 6
 # CEDS, QFED and MEGAN for 22, 23 and 24 March 2021. The day after the run's last day is there, the day before
 # its first is not, so a step before the first day's record holds that record (CECE: taxmode extend).
 REALISTIC_DAILY_DAYS_BEFORE = 0
+# FENGSHA's threshold velocity and drag partition files hold a flag where the soil does not erode (999 and 10
+# in the scrape of 2026-11-06, against minima of 0.186 and 0.001), so their scraped mean and maximum describe
+# the flag and not the field: mocked as mean plus peaks, no cell could emit and no run exercised the dust
+# scheme's numbers. The mock makes every land cell erodible instead, constant in time: the threshold is the
+# scraped minimum everywhere, and the drag partition is 0.9, inside the range FENGSHA accepts (above 1 a cell is
+# skipped, so the value keeps clear of it and has no seasonal cycle). Both are chosen so the scheme emits under
+# the analytic friction velocity (0.3 m/s over land: 0.9 x 0.3 clears 0.186 where the soil moisture correction
+# is below 1.45); neither is the files' distribution.
+ERODIBLE_THRESHOLD_TARGET = "MET_USTAR_THRESHOLD"
+ERODIBLE_DRAG_TARGET = "MET_RDRAG"
+ERODIBLE_DRAG_PARTITION = 0.9
+# The third thing the scheme needs is a dry soil. Under the analytic base's volumetric soil moisture (0.25)
+# Fecan's correction is 1.7 to 3.4 on every cell of the mock, above the 1.45 that 0.9 x 0.3 m/s clears, so
+# nothing emits. At 0.05 it is 1.0 to 1.9 and every cell with valid soil fractions emits (emulated on the mock
+# inputs, 2026-12-22), with both branches of the correction in use. The same number is the host's surface
+# wetness, which CATChem's dry deposition reads.
+ARID_SOIL_MOISTURE = 0.05
+# The dust bins the host carries when the inventories feed a dust scheme, so its tracer totals show the dust.
+DUST_TRACERS = ("dust1", "dust2", "dust3", "dust4", "dust5")
+DUST_TRACER_UNITS = "ug/kg"
 REALISTIC_DAILY_DAYS_AFTER = 1
 
 
@@ -98,6 +118,10 @@ class EmissionMapEntry(mf.Strict):
     long_name: str = Field(description="Descriptive name of the file variable.")
     units: str = Field(
         description="CATChem's unit spelling, used when the file carries none."
+    )
+    map: list[str] = Field(
+        default_factory=list,
+        description="The tracers or meteorology targets (MET_...) the variable is sent to.",
     )
 
 
@@ -194,6 +218,39 @@ def _sources(
     ]
 
 
+def _erodible_background(
+    entry: EmissionMapEntry, header: xd.VariableHeader
+) -> float | None:
+    """The value a flagged FENGSHA input has on every land cell of the mock; None for any other variable."""
+    if ERODIBLE_DRAG_TARGET in entry.map:
+        return ERODIBLE_DRAG_PARTITION
+    if ERODIBLE_THRESHOLD_TARGET in entry.map and header.stats is not None:
+        return rounded(header.stats.min)
+    return None
+
+
+def _met(inputs: Inputs, categories: dict[str, mf.Category]) -> mf.MetParams:
+    """The analytic base's meteorology; when a built category feeds the dust scheme, with the dust bins as tracers and an arid soil."""
+    met = inputs.base.met
+    feeds_dust = any(
+        ERODIBLE_THRESHOLD_TARGET in entry.map
+        for name in categories
+        for entry in inputs.emission_map.get(name, {}).values()
+    )
+    if not feeds_dust:
+        return met
+    held = {tracer.name for tracer in met.tracers}
+    dust = [
+        mf.Tracer(name=name, units=DUST_TRACER_UNITS)
+        for name in DUST_TRACERS
+        if name not in held
+    ]
+    return mf.MetParams.model_validate(
+        met.model_dump()
+        | {"tracers": [*met.tracers, *dust], "soil_moisture": ARID_SOIL_MOISTURE}
+    )
+
+
 def _variable(
     name: str,
     header: xd.VariableHeader,
@@ -204,7 +261,16 @@ def _variable(
 ) -> mf.Variable:
     units = header.attributes.get("units") or entry.units
     long_name = header.attributes.get("long_name") or entry.long_name
-    if header.stats is not None:
+    erodible = _erodible_background(entry, header)
+    amplitude: float | None
+    if erodible is not None:
+        background, amplitude = erodible, None
+        logger.info(
+            "%s: %.4e on every cell of the mask (a flagged FENGSHA input, mocked erodible everywhere)",
+            name,
+            background,
+        )
+    elif header.stats is not None:
         background = rounded(max(header.stats.mean, 0.0))
         amplitude = rounded(max(header.stats.max - background, 0.0))
         logger.info(
@@ -222,7 +288,7 @@ def _variable(
         units=str(units),
         long_name=str(long_name),
         background=background,
-        sources=_sources(masked_by, base, amplitude),
+        sources=[] if amplitude is None else _sources(masked_by, base, amplitude),
         # the real field has fill cells (the soil fractions over the ocean): missing, not zero, outside the mask
         missing_where_masked=(
             header.stats is not None
@@ -234,7 +300,7 @@ def _variable(
                 relative_amplitude=SEASONAL_RELATIVE_AMPLITUDE,
                 peak_month=SEASONAL_PEAK_MONTH,
             )
-            if category.frequency == "monthly"
+            if category.frequency == "monthly" and erodible is None
             else None
         ),
         vertical=(
@@ -442,7 +508,7 @@ def build(inputs: Inputs) -> mf.ManifestDefaults:
         grids=grids,
         land_mask=base.land_mask,
         categories=categories,
-        met=base.met,
+        met=_met(inputs, categories),
     )
 
 
