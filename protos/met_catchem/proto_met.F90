@@ -46,7 +46,7 @@ module proto_met
   use proto_met_analytic
   use proto_totals
   use proto_ccpp_host, only: ccpp_host_init, ccpp_host_step, ccpp_host_final, ccpp_host_mass_ratio_factor, &
-                             ccpp_host_add_emission_field, ccpp_host_emission_field_count
+                             ccpp_host_add_emission_field, ccpp_host_emission_field_count, ccpp_host_block_count
   implicit none
   private
 
@@ -65,6 +65,7 @@ module proto_met
   character(len=ESMF_MAXPATHLEN), save :: cfg_mapping = ''
   character(len=ESMF_MAXPATHLEN), save :: cfg_catchem_config = ''
   character(len=64), save :: cfg_ccpp_suite = ''   !< empty: MET hosts no CCPP suite
+  integer, save :: cfg_ccpp_block_size = 0         !< columns per call of the suite's run phase; 0: one call
   logical, save :: cfg_fv3_like = .false.
   type(hosted_spec), allocatable, save :: cfg_hosted(:)
 
@@ -131,8 +132,11 @@ contains
   !! lists the imports MET hosts for another component's exports (may be empty). A non-empty `ccpp_suite` makes
   !! MET the CCPP host of that suite, with CATChem configured by `catchem_config`. `fv3_like` makes MET treat
   !! its coupler fields as UFSATM does; the CCPP host does so without being asked.
-  subroutine proto_met_configure(manifest, data_root, mapping_file, hosted, ccpp_suite, catchem_config, fv3_like)
+  subroutine proto_met_configure(manifest, data_root, mapping_file, hosted, ccpp_suite, catchem_config, fv3_like, &
+                                 ccpp_block_size)
     character(len=*), intent(in) :: manifest, data_root, mapping_file, ccpp_suite, catchem_config
+    !> Columns per call of the suite's run phase; 0 for one call over all of a PET's columns.
+    integer, intent(in) :: ccpp_block_size
     type(hosted_spec), intent(in) :: hosted(:)
     logical, intent(in) :: fv3_like
     cfg_fv3_like = fv3_like
@@ -141,6 +145,7 @@ contains
     cfg_mapping = mapping_file
     cfg_hosted = hosted
     cfg_ccpp_suite = ccpp_suite
+    cfg_ccpp_block_size = ccpp_block_size
     cfg_catchem_config = catchem_config
   end subroutine proto_met_configure
 
@@ -1060,14 +1065,18 @@ contains
       names(j) = s%m%tracers(j)%name
       units(j) = s%m%tracers(j)%units
     end do
-    call ccpp_host_init(trim(cfg_ccpp_suite), trim(cfg_catchem_config), n, s%nz, s%nsoil, step_seconds, names, units, &
-                        report, failure)
+    call ccpp_host_init(trim(cfg_ccpp_suite), trim(cfg_catchem_config), n, s%nz, s%nsoil, cfg_ccpp_block_size, &
+                        step_seconds, names, units, report, failure)
     if (len_trim(failure) > 0) then
       call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg="MET: CCPP host: "//trim(failure), line=__LINE__, file=__FILE__, rcToReturn=rc)
       return
     end if
     call ESMF_LogWrite("MET: CCPP host started on "//itoa(n)//" columns x "//itoa(s%nz)//" layers, config "// &
                        trim(cfg_catchem_config)//": "//trim(report), ESMF_LOGMSG_INFO)
+    if (cfg_ccpp_block_size > 0) then
+      call ESMF_LogWrite("MET: CCPP host runs each group in "//itoa(ccpp_host_block_count())//" blocks of at most "// &
+                         itoa(cfg_ccpp_block_size)//" columns", ESMF_LOGMSG_INFO)
+    end if
   end subroutine ccpp_start
 
   !> Give the CCPP host one hosted import for its emission list: the field's own storage as (column, level),

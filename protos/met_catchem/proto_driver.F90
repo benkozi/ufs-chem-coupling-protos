@@ -68,7 +68,8 @@ contains
     character(len=32) :: grid_source, fv3_like
     character(len=:), allocatable :: mosaic, fix_dir
     character(len=ESMF_MAXSTR) :: msg
-    integer :: pet_count, local_pet, per_tile, local_de_count, tile_count, tile_size, t, n_comps, i, run_hours
+    integer :: pet_count, local_pet, per_tile, local_de_count, tile_count, tile_size, t, n_comps, i, run_hours, &
+               ccpp_block_size
     integer :: reg_decomp(2, N_TILES), decomp(2)
     type(ESMF_Decomp_Flag) :: decomp_flags(2, N_TILES)
     logical :: have_decomp, have_met, have_cece
@@ -240,8 +241,17 @@ contains
                             line=__LINE__, file=__FILE__, rcToReturn=rc)
       return
     end if
+    ! `ccpp_block_size:` makes MET call the suite's run phase once per block of that many columns; without it
+    ! (or 0) each group runs once over all of a PET's columns, as the fork's host runs the CATChem groups.
+    call ESMF_ConfigGetAttribute(config, ccpp_block_size, label="ccpp_block_size:", default=0, rc=rc)
+    if (ESMF_LogFoundError(rcToCheck=rc, msg="config key 'ccpp_block_size:'", line=__LINE__, file=__FILE__)) return
+    if (ccpp_block_size < 0 .or. (ccpp_block_size > 0 .and. len_trim(ccpp_suite) == 0)) then
+      write (msg, '(a,i0,a)') "driver: ccpp_block_size: ", ccpp_block_size, " is negative, or no ccpp_suite: names a suite to block"
+      call ESMF_LogSetError(ESMF_RC_ARG_BAD, msg=trim(msg), line=__LINE__, file=__FILE__, rcToReturn=rc)
+      return
+    end if
     call proto_met_configure(trim(manifest), trim(data_root), trim(mapping), hosted, trim(ccpp_suite), trim(catchem_config), &
-                             trim(fv3_like) == "true")
+                             trim(fv3_like) == "true", ccpp_block_size)
     do i = 1, n_comps
       select case (trim(comp_models(i)))
       case ("catchem")

@@ -1898,6 +1898,7 @@ The three templates carry the weather model's atparse placeholders and `Verbosit
 | `--regdecomp NX NY` | `regdecomp_per_tile:` in the prototype's block (product = N / 6; default `1 x N/6`) |
 | `--grid-source mosaic\|analytic` | `analytic` is the file-free debug grid of the `local` variant |
 | `--hours N` | run N hours of the manifest's clock (`run_hours:`; section 27). Refused above the clock's length |
+| `--ccpp-block-size N` | for a rung with a `ccpp_suite`: MET calls the suite's run phase once per block of N columns (`ccpp_block_size:`; section 30). Without it each group runs once over all of a PET's columns, which is the only way CATChem accepts; the option exists for the failure case |
 | `--fault component_order\|phase_order\|unknown_suite\|run_hours\|late_provider\|unhosted_import` | a failure case: CECE listed before ATM, `ATM phase2` before `ATM phase1`, a `ccpp_suite:` no build holds (the rung's with `_unknown` appended), `run_hours:` one hour above the manifest's clock, `ATM phase1` moved ahead of the `CECE` that feeds it (a rung whose sequence starts with `CECE`; section 28), or the first export left out of MET's hosted imports (a rung with `extemis: ccpp`; section 30). Not combinable with `--verify` |
 | `--extdata DIR` | another target for the `ExtData` link (default: `ExtData` beside the manifest). The run reads through the link, so the daily files are looked for under `DIR` and MET's hosted files are named under it |
 | `--prototype`, `--data-root`, `--ladder`, `--log-level` | the run's name (default: the rung's), the directory the manifest's paths are relative to, another ladder, the log level |
@@ -2728,8 +2729,24 @@ Sea salt differs by 2.4e-7 over the two hours (section 27's pair, with dry depos
 - Conservation holds over all 33 hosted imports at every step: the arrays the scheme reads are the ones MET totals.
 - **Dust emits, and the two pathways agree on it.** The dust scheme changes its constituents in 50 of the 60 step lines (`dust_constituent_max_abs_delta` up to 149; the 10 zero lines are PETs and steps without an emitting column), MET's `dust1` total grows, and the five bins agree with the cap's within 1.783e-4. This tests the numbers of the five inputs the scheme binds from the list (clay and sand fractions, sediment supply, drag partition, threshold velocity). It holds only because the mock was changed so the scheme can emit (section 15: the threshold velocity, the drag partition and the soil moisture are chosen values); before that change the flux was zero at every step and the run proved only that the inputs arrived. The amounts are not physical: every land cell with valid soil fractions erodes.
 - **The totals are compared with the cap's control run**, tracer by tracer at every step (`wm_catchem_ccpp_cece_control_totals_match_the_cap`): the same science config, inventories and meteorology through `catchem_cece_control` and through this rung. 19 of 19 tracers are non-zero and within 3e-4. This is the only comparison that reaches dust, wet deposition and the two chemistry schemes. An earlier version of this section said the cap's control rung writes no totals file; that was wrong (MET writes the file in every run where CATChem runs; a stale output directory had been read).
-- The two pathways run the processes in different orders: the cap follows the config's `run_phases` (seasalt, dust, carbchem, settling, drydep, so4chem, wetdep), the suite runs seasalt, dust, wetdep, settling, drydep, so4chem, carbchem. Measured differences over two hours: dust 1.783e-4 (emission is proportional to the surface air density, which the pathways compute with gas constants 287.0 and 287.05: 1.74e-4), `so2` 9.094e-5, `so4` 6.412e-5, `no3` and `oh` 1.036e-5 (the molar mass, as in the analytic pair), `h2o2` 1.028e-5, sea salt and the carbon tracers 2.8e-6 to 2.9e-6. The `so2` and `so4` differences and the 2.8e-6 are not attributed.
-- **The day's comparison is registered (label `wm`) and has not been run**, so its tolerance is the two-hour one and may need its own value.
+- **What the differences are made of** (two hours): dust 1.783e-4, `so2` 9.094e-5, `so4` 6.412e-5, `no3` and `oh` 1.036e-5, `h2o2` 1.028e-5, sea salt and the carbon tracers 2.8e-6 to 2.9e-6. Three probe runs on the cloud builder (not registered, their edits reverted) took them apart:
+  - **Two constants are the main cause.** CATChem's drivers disagree on dry air's gas constant (287.0 in `src/core/catchem_constants.hpp` and `src/process/catchem_bridge_utilities.F90`, 287.05 in `drivers/ccpp/catchem_ccpp_conversion.F90`) and its molar mass (28.9644 against 28.9647). With both set to the core's values in the CCPP conversion module: dust 3.075e-6, `so4` 3.285e-6, `no3` 0, `oh` 2.8e-16, `h2o2` 7.5e-9, sea salt 2.36e-7, carbon at most 1.8e-7, `so2` 3.482e-5. The analytic pair with the same two constants: every tracer at 1e-15 except `oh` 1.403e-6 and sea salt 2.446e-7 (unchanged).
+  - **The `so2` and `so4` differences are one effect in the first step.** With the constants as they are, the first step turns 21 kt less SO2 into SO4 through CCPP (`so2` +21,240, `so4` -32,710, equal as sulfur within 3%), a relative 6.4e-5 of a conversion that is larger than what remains of `so2`; with the constants equal it is gone (`so4` 9e-7 in step 1).
+  - **Process order is not the cause.** The pathways order the processes differently (the cap follows the config's `run_phases`: seasalt, dust, carbchem, settling, drydep, so4chem, wetdep; the suite runs seasalt, dust, wetdep, settling, drydep, so4chem, carbchem). The cap's set run in the suite's order changed `so2`, `so4`, dust, sea salt and the gases in no digit shown; only `oc2` (2.948e-6 to 3.118e-6) and `bc2` (2.777e-6 to 2.874e-6) moved.
+  - **The water-vapour gas constant is not a pathway difference.** The CCPP conversion uses 461.5 and the core's constants file 461.0, but the cap's unit conversion (`src/core/catchem_unit_conversion.hpp`) uses 461.5 as well; setting the CCPP one to 461.0 made dust (1.435e-5) and the analytic `oh` (6.483e-6) worse.
+  - **Not attributed:** with the two constants equal, `so2` is higher through CCPP by 8e-6 after one step and 3.5e-5 after ten, a steady 5e-6 to 8e-6 of the burden a step (less sulfur leaves; `so4` follows at a tenth of it). A probe without wet deposition in both pathways did not start (the cloud builder's prepaid minutes ran out). One lead: the CCPP wet deposition driver interpolates the layer-centred precipitation fluxes to interfaces itself. Also open: the dust remainder of 3.1e-6, sea salt's 2.4e-7 and the analytic `oh` 1.4e-6.
+- **The day's comparison is registered (label `wm`) and has not been run**, so its tolerance is the two-hour one. The unattributed `so2` remainder grows with time, so the day may well need its own value.
+
+### More than one block per PET: refused by CATChem
+
+The fork's host runs the CATChem groups once over all of an MPI task's columns (`ccpp/CCPP_driver.F90` of `bbakernoaa/fv3atm`, `e9ac760`: `lb=1, ub=GFS_control%ncols` for `catchem1` and `catchem2`, beside physics groups it runs chunk by chunk with `chunk_begin(nb)`, `chunk_end(nb)`), after rebuilding its interstitial "for the full domain". MET does the same. A blocked run shows it is a requirement: staged with `--ccpp-block-size 500`, MET calls each group's run phase once per block (`lb` and `ub` are the generated cap's `horizontal_loop_begin` and `horizontal_loop_end`, and the cap slices every argument `lb:ub`), and the run stops in step 1 on the first block:
+
+```text
+MET: CCPP host runs each group in 5 blocks of at most 500 columns
+MET: CCPP host, step 1: ccpp_physics_run group catchem1, columns 1 to 500: CATChem context rejected the token-bound host tendency contribution.
+```
+
+CATChem's CCPP context is created for all of a task's columns, and `ccpp_context_stage_tendency` (`extern/CATChem/src/api/CATChem_CCPP_Context.F90`) takes a scheme's tendency only in the context's shape, once per interval token. So the `first_column` argument of the emission and dust schemes, which indexes the host's whole-PET list from a block's first column, is always 1 in a run; it is exercised only by CATChem's `test_emis_list`. Sources: the CCPP technical documentation on `lb` and `ub` and on blocking only the run phase (https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/HostSideCoding.rst#L319-L472, https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/CompliantPhysicsParams.rst#L696-L760).
 
 ### Tests
 
@@ -2750,6 +2767,7 @@ Sea salt differs by 2.4e-7 over the two hours (section 27's pair, with dry depos
 | `wm_catchem_ccpp_cece_control_totals_match_the_cap`, `_totals_differ_at_zero_tolerance` | `ci` | 19 of 19 tracers non-zero and within `PROTOS_CCPP_CONTROL_TOTALS_RTOL` (3e-4); at zero tolerance the difference is named |
 | the same two with `_day` | `wm` | the day, against `protos/cece_met_catchem`'s day run of the cap's set; **not run** |
 | `log_wm_catchem_ccpp_cece_control` (extended) | `ci` | also: totals of 19 tracers, and `dust1` grows |
+| `proto_cece_met_catchem_ccpp_blocks_fails` with `stage_`, `verify_`; `log_cece_met_catchem_ccpp_blocks` | `ci` | failure case: staged with `--ccpp-block-size 500`, each PET reports 5 blocks and the run stops in step 1 on columns 1 to 500 with CATChem's refusal; no later step is reached |
 | `tools/tests` | pytest | 462 tests, 100% coverage: the two rungs, their set files and suites, the ladder's two refusals, the `unhosted_import` fault |
 
 ### Messages added
@@ -2757,13 +2775,15 @@ Sea salt differs by 2.4e-7 over the two hours (section 27's pair, with dry depos
 | Where | Message |
 | --- | --- |
 | ladder | `extemis on the ccpp pathway needs CECE in components [...]`; `extemis on the ccpp pathway needs hosted_imports: all` |
-| staging | `fault unhosted_import needs a rung with extemis on the ccpp pathway` |
+| staging | `fault unhosted_import needs a rung with extemis on the ccpp pathway`; `--ccpp-block-size needs a rung with a ccpp_suite` |
+| driver | `driver: ccpp_block_size: <n> is negative, or no ccpp_suite: names a suite to block` |
+| MET | `MET: CCPP host runs each group in <n> blocks of at most <b> columns` (only with `ccpp_block_size:`) |
 | MET | `MET: hosted import <name> is not one contiguous block of <nx> x <ny> cells, so the CCPP host cannot read it in place` |
 | host | `ccpp_host_add_emission_field: <name> has <n> columns, the host has <m>`; `... has <n> levels; expected 1 or <nlev>`; `... no suite is started on this process` |
 | list | `CATChem emission list has no field <name>, which the emission configuration applies` (or `maps to <MET_...>`); `CATChem emission list: field <name> has <n> levels, expected 1 or <nz>`; `... is already in the list`; `... is not contiguous in memory, so it cannot be read in place` |
 | scheme, stdout | `CATCHEM_EMISSION warning: <the shared step's warning>` (the first 20); `CATCHEM_EMISSION catchem_emis_init_mie: ...` |
 
-A scheme's error reaches the PET log as `MET: CCPP host, step <n>: ccpp_physics_run group <group>: <message>` and stops the run.
+A scheme's error reaches the PET log as `MET: CCPP host, step <n>: ccpp_physics_run group <group>, columns <lb> to <ub>: <message>` and stops the run.
 
 ### Measured (2026-12-22)
 
@@ -2798,6 +2818,15 @@ Cloud builder amd64 node unless noted; 6 PETs, C48, 127 levels, 720 s steps.
 | FENGSHA's condition emulated on the mock inputs (this Mac, Python) | at soil moisture 0.25 none of 50,609 cells with valid soil fractions emits; at 0.15, 8,790; at 0.10, 24,103; at 0.07, 45,635; at 0.05, all |
 | `uv run pytest tools/tests --cov`, `pre-commit run --all-files` (this Mac), final tree | 462 passed, 100%; clean |
 | cloud builder time used by the comparison and the dust change | four runs, 29 minutes (4, 4, 4 and 17) |
+| **attribution probes and the blocked run (same day, later)** | |
+| probe: the cap's control set in the suite's process order | 16 of 16; `so2` 9.094e-05, `so4` 6.412e-05, dust 1.783e-04, sea salt 2.800e-06 unchanged; `oc2` 3.118e-06, `bc2` 2.874e-06 |
+| probe: molar mass and gas constant of dry air equal in `catchem_ccpp_conversion.F90` | control pair: largest 3.482e-05 (`so2`); dust 3.075e-06, `so4` 3.285e-06, `no3` 0, `oh` 2.8e-16. Analytic pair: largest 1.403e-06 (`oh`); sea salt 2.446e-07; the rest at most 1.0e-15 |
+| probe: the water-vapour gas constant also 461.0 | control: dust 1.435e-05, `so2` 3.275e-05; analytic `oh` 6.483e-06: worse, so not a pathway difference |
+| the blocked failure case, in the third probe's run (`tools/ci.sh test ci -R "catchem_cece_control_cap\|catchem_ccpp_cece_control\|cece_met_catchem_c[ac]p"`) | **36 of 36**, including `proto_cece_met_catchem_ccpp_blocks_fails` and its log check. That tree had the probe's three constants; the host, staging and test code were the committed ones |
+| probe: both pathways without wet deposition | **did not start**: `session cannot start: prepaid build minutes limit of 873 reached` |
+| local image (GCC 13, Rosetta), final tree | configure and build exit 0; the 15 suite, capgen, probe and set-sync tests pass; 152 tests under `ci` |
+| `uv run pytest tools/tests --cov`, `pre-commit run --all-files` (this Mac), final tree | 463 passed, 100%; clean |
+| cloud builder time used here | four runs, 19 minutes (4, 5, 5, 5), then the cap |
 
 The control rung's day grows from 0.65 GB after initialization to 1.40 GB, as the cap's does (0.52 to 1.44 GB, measured 2026-11-10, before section 29's saving of 81 MB); the analytic rung does not grow after its second hour. The CCPP analytic run holds 103 MB more than the cap's at the end and peaks 270 MB higher. The staging copies of the copies-per-step table are the candidate; the difference was not attributed.
 
@@ -2807,5 +2836,6 @@ The control rung's day grows from 0.65 GB after initialization to 1.40 GB, as th
 - CATChem's own CCPP library target with the test stubs (`CCPP_CATChem_interface`): it does not build upstream (`ccpp_host_constituents.mod` is missing); the new sources compile in it to objects and in the prototypes whole.
 - A CATChem unit test of the scheme itself: `test_emis_list` covers the list module; the scheme is exercised by the prototypes' runs.
 - The `c96`, `profile` and `local` labels.
-- **The day's control comparison** (`tools/ci.sh test wm -R "catchem_cece_control|catchem_ccpp_cece_control"`, about 35 minutes: the cap's day 336 s and this rung's 1721 s). The `wm` label's other realistic runs have also not been rerun on the changed mock.
+- **The day's control comparison**: the whole `wm` label (`tools/ci.sh test wm`, 18 tests, about 35 minutes: the cap's day 336 s and this rung's 1721 s). It was to run on this tree and could not: the cloud builder's prepaid minutes ran out.
+- **`tools/ci.sh test ci` and `tools/ci.sh test ccpp` on the tree with the block option**, for the same reason. The last whole `ci` run (148 of 148) was one commit earlier; of the host change, the cloud has run the two CCPP rungs with CECE, their comparisons and the blocked failure case (36 of 36), not `met_catchem`'s CCPP rung.
 - Nothing was pushed. `extern/CATChem` points at `fa5ed318`, which exists only in this checkout until `feature/cece-coupling-ccpp` is pushed to the fork; the cloud image builds from the working tree, so the runs above do not need the push.

@@ -587,6 +587,28 @@ def test_hours_shortens_the_run_to_part_of_the_manifests_clock(
         assert "greater than or equal to 1" in caplog.text
 
 
+def test_ccpp_block_size_splits_the_hosts_run_phase(
+    analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    optics_tables(analytic)
+    # the host's default is the fork's: each group once over all of a PET's columns, so no key is written
+    assert sw.main(rung_argv(analytic, "met_catchem_ccpp")) == 0
+    assert "ccpp_block_size" not in prototype_keys(analytic["out"])
+    args = rung_argv(analytic, "met_catchem_ccpp", "--ccpp-block-size", "500")
+    assert sw.main(args) == 0
+    assert prototype_keys(analytic["out"])["ccpp_block_size"] == "500"
+    # the staged directory is still the set: the key is the driver's, after the delimiter
+    assert sw.main([*args, "--verify"]) == 0
+    with caplog.at_level(logging.ERROR, logger=log.ROOT_NAME):
+        args = rung_argv(analytic, "met_catchem_ccpp", "--ccpp-block-size", "0")
+        assert sw.main(args) == 2
+        assert "greater than or equal to 1" in caplog.text
+        # a rung whose processes the cap runs has no host to block
+        args = rung_argv(analytic, "met_catchem", "--ccpp-block-size", "500")
+        assert sw.main(args) == 2
+    assert "--ccpp-block-size needs a rung with a ccpp_suite" in caplog.text
+
+
 def test_the_run_hours_fault_asks_for_more_than_the_clock(
     analytic: dict[str, Path], caplog: pytest.LogCaptureFixture
 ) -> None:

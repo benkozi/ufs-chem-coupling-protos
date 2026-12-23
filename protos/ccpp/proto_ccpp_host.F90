@@ -47,7 +47,7 @@ module proto_ccpp_host
   private
 
   public :: ccpp_host_print_suites, ccpp_host_init, ccpp_host_step, ccpp_host_final, ccpp_host_mass_ratio_factor
-  public :: ccpp_host_add_emission_field, ccpp_host_emission_field_count
+  public :: ccpp_host_add_emission_field, ccpp_host_emission_field_count, ccpp_host_block_count
 
   integer, parameter :: NAME_LEN = 64
   !> What the fork's host names the place in its step that runs the CATChem groups.
@@ -63,6 +63,9 @@ module proto_ccpp_host
   !! that turns the host's units into the constituent's.
   integer, allocatable, save :: slot(:)
   real(kind_phys), allocatable, save :: to_constituent(:)
+  !> Columns per call of the run phase; 0 is one call over all of the process's columns, as the fork's host
+  !! makes for the CATChem groups (fv3atm ccpp/CCPP_driver.F90: lb=1, ub=GFS_control%ncols).
+  integer, save :: block_size = 0
   logical, save :: started = .false.
 
 contains
@@ -116,10 +119,12 @@ contains
   !> Start the suite on this process's block: n_columns columns of n_levels layers. The meteorology pointers
   !! of proto_ccpp_data must be associated. tracer_names and tracer_units describe the array ccpp_host_step
   !! will be given; a tracer CATChem has no species for is left alone. `report` says what was started.
-  subroutine ccpp_host_init(suite_name, config_file, n_columns, n_levels, n_soil, step_seconds, tracer_names, tracer_units, &
-                            report, failure)
+  subroutine ccpp_host_init(suite_name, config_file, n_columns, n_levels, n_soil, columns_per_block, step_seconds, &
+                            tracer_names, tracer_units, report, failure)
     character(len=*), intent(in) :: suite_name, config_file
     integer, intent(in) :: n_columns, n_levels, n_soil
+    !> Columns per call of the run phase (the last block of a process may be shorter); 0 for one call.
+    integer, intent(in) :: columns_per_block
     real(kind_phys), intent(in) :: step_seconds
     character(len=*), intent(in) :: tracer_names(:), tracer_units(:)
     character(len=*), intent(out) :: report, failure
@@ -139,6 +144,11 @@ contains
       failure = 'ccpp_host_init: the suite '//trim(suite)//' is already started on this process'
       return
     end if
+    if (columns_per_block < 0) then
+      write (failure, '(a,i0,a)') 'ccpp_host_init: ', columns_per_block, ' columns per block is not zero or more'
+      return
+    end if
+    block_size = columns_per_block
     suite = suite_name
     ncols = n_columns
     nlev = n_levels
@@ -257,7 +267,7 @@ contains
 
     real(kind_phys), pointer :: constituents(:, :, :)
     character(len=512) :: errmsg
-    integer :: errflg, g, t
+    integer :: errflg, g, t, lb, ub
 
     failure = ''
     if (.not. started) then
@@ -304,13 +314,23 @@ contains
       constituents(:, :, slot(t)) = max(0.0_kind_phys, tracers(:, :, t) * to_constituent(t))
     end do
 
+    ! The run phase is the one phase a host may call on part of its columns (lb and ub are the generated cap's
+    ! horizontal_loop_begin and horizontal_loop_end). Each group goes over every block before the next group
+    ! starts, as the fork's host orders its chunked groups.
     do g = 1, size(groups)
-      call ccpp_physics_run(ccpp_suite=trim(suite), group_name=trim(groups(g)), lb=1, ub=ncols, mythread=1, nthreads=1, &
-                            nphys_threads=1, errflg=errflg, errmsg=errmsg)
-      if (errflg /= 0) then
-        failure = 'ccpp_physics_run group '//trim(groups(g))//': '//trim(errmsg)
-        return
-      end if
+      lb = 1
+      do while (lb <= ncols)
+        ub = ncols
+        if (block_size > 0) ub = min(ncols, lb + block_size - 1)
+        call ccpp_physics_run(ccpp_suite=trim(suite), group_name=trim(groups(g)), lb=lb, ub=ub, mythread=1, nthreads=1, &
+                              nphys_threads=1, errflg=errflg, errmsg=errmsg)
+        if (errflg /= 0) then
+          write (failure, '(a,i0,a,i0,a)') 'ccpp_physics_run group '//trim(groups(g))//', columns ', lb, ' to ', ub, &
+            ': '//trim(errmsg)
+          return
+        end if
+        lb = ub + 1
+      end do
     end do
 
     do t = 1, n_tracers
@@ -369,6 +389,12 @@ contains
   end subroutine ccpp_host_add_emission_field
 
   !> Fields in the emission list.
+  !> How many calls of the run phase each group of the suite gets per step on this process.
+  integer function ccpp_host_block_count() result(n)
+    n = 1
+    if (block_size > 0 .and. ncols > 0) n = (ncols + block_size - 1) / block_size
+  end function ccpp_host_block_count
+
   integer function ccpp_host_emission_field_count() result(n)
     n = catchem_emis_fields%nfields
   end function ccpp_host_emission_field_count

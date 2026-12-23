@@ -46,14 +46,15 @@ endfunction()
 # protos_rung_run(
 #   NAME <run> RUNG <rung> SET <set directory> RESOLUTION <data directory> RUN_DIR <directory> PETS <n>
 #   PASS <regex the run's output must hold> FIXTURES <fixtures staging needs>... LABELS <label>... TIMEOUT <seconds>
-#   [RANKS <n>] [REGDECOMP <nx> <ny>] [GRID_SOURCE analytic] [HOURS <n>]
+#   [RANKS <n>] [REGDECOMP <nx> <ny>] [GRID_SOURCE analytic] [HOURS <n>] [CCPP_BLOCK_SIZE <n>]
 #   [FAULT component_order|phase_order|unknown_suite|run_hours|late_provider|unhosted_import]
 #   [FAIL <regex>|NONE] [TEE <file>] [EXIT_STATUS <file>]
 # )
 # Registers stage_<run> (tools/stage_wm_run.py; sets up the fixture <run>_staged), proto_<run> (esmApp on the
 # staged ufs.configure, in the run directory; sets up <run>_run) and, without FAULT, verify_<run> (the run
 # directory still holds the set unmodified after the run). RANKS is the MPI rank count when it is not PETS
-# (the PET rule's failure case). HOURS runs that many hours of the manifest's clock. TEE keeps the run's stdout in a file of the run directory; EXIT_STATUS, with
+# (the PET rule's failure case). HOURS runs that many hours of the manifest's clock. CCPP_BLOCK_SIZE makes MET call the suite's run phase
+# once per block of that many columns (default: one call over all of a PET's columns). TEE keeps the run's stdout in a file of the run directory; EXIT_STATUS, with
 # TEE, writes mpiexec's exit status there too, so a run that completes and dies in its exit handlers shows as
 # exactly that. FAIL defaults to a signal's banner; NONE leaves the output unjudged beyond PASS. A caller adds
 # properties to proto_<run> with set_tests_properties.
@@ -61,7 +62,7 @@ function(protos_rung_run)
   cmake_parse_arguments(
     _run
     ""
-    "NAME;RUNG;SET;RESOLUTION;RUN_DIR;PETS;RANKS;GRID_SOURCE;HOURS;FAULT;PASS;FAIL;TEE;EXIT_STATUS;TIMEOUT"
+    "NAME;RUNG;SET;RESOLUTION;RUN_DIR;PETS;RANKS;GRID_SOURCE;HOURS;CCPP_BLOCK_SIZE;FAULT;PASS;FAIL;TEE;EXIT_STATUS;TIMEOUT"
     "REGDECOMP;FIXTURES;LABELS"
     ${ARGN}
   )
@@ -96,6 +97,9 @@ function(protos_rung_run)
   endif()
   if(_run_HOURS)
     list(APPEND _stage --hours ${_run_HOURS})
+  endif()
+  if(_run_CCPP_BLOCK_SIZE)
+    list(APPEND _stage --ccpp-block-size ${_run_CCPP_BLOCK_SIZE})
   endif()
   set(_stage_test ${_stage})
   if(_run_FAULT)

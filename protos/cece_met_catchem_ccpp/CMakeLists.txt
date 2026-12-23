@@ -219,6 +219,54 @@ set_tests_properties(
   PROPERTIES FIXTURES_REQUIRED cece_met_catchem_ccpp_unhosted_import_fails_run LABELS ci TIMEOUT 120
 )
 
+# --- more than one block per PET: refused by CATChem ---------------------------------------------------------
+# The fork's host runs the CATChem groups once over all of an MPI task's columns (fv3atm ccpp/CCPP_driver.F90:
+# lb=1, ub=GFS_control%ncols, beside physics groups it runs chunk by chunk), and so does MET. That is a
+# requirement, not a choice: CATChem's CCPP context is created for all of a task's columns, and it accepts a
+# scheme's tendency only in that extent (extern/CATChem/src/api/CATChem_CCPP_Context.F90,
+# ccpp_context_stage_tendency: the contribution's shape has to be the context's). This run asks MET for blocks
+# of PROTOS_CCPP_BLOCK_SIZE columns (staged with --ccpp-block-size; a PET's 2304 columns would be five calls of
+# the run phase per group) and has to stop in its first step, on its first block, with the adapter's message.
+# If CATChem ever takes a block, this test fails and the blocked runs can be compared with the one-block ones.
+set(PROTOS_CCPP_BLOCK_SIZE 500 CACHE STRING "Columns per call of the CCPP run phase in the blocked run")
+math(EXPR _ccpp_blocks "(2304 + ${PROTOS_CCPP_BLOCK_SIZE} - 1) / ${PROTOS_CCPP_BLOCK_SIZE}")
+set(_run_blocks ${CMAKE_CURRENT_BINARY_DIR}/run_ccpp_C48_np6_blocks)
+protos_rung_run(
+  NAME cece_met_catchem_ccpp_blocks_fails
+  RUNG cece_met_catchem_ccpp
+  SET ${PROJECT_BINARY_DIR}/gen/cece_met_catchem_ccpp_C48
+  RESOLUTION C48
+  RUN_DIR ${_run_blocks}
+  PETS 6
+  HOURS 2
+  CCPP_BLOCK_SIZE ${PROTOS_CCPP_BLOCK_SIZE}
+  PASS "cece_met_catchem_ccpp: Run( \\(user\\))? failed"
+  FAIL "MPI_ABORT|ORTE_ERROR_LOG|completed [0-9]+ steps|${PROTOS_EXIT_SIGNAL_REGEX}"
+  FIXTURES "mockdata;genconfigs_cece_met_catchem_ccpp"
+  LABELS ci
+  TIMEOUT 300
+)
+set_tests_properties(
+  proto_cece_met_catchem_ccpp_blocks_fails PROPERTIES ENVIRONMENT_MODIFICATION "OMP_NUM_THREADS=unset:"
+)
+file(
+  WRITE ${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_catchem_ccpp_blocks.spec
+  "count 6 PET[0-9]+ +MET: CCPP host runs each group in ${_ccpp_blocks} blocks of at most ${PROTOS_CCPP_BLOCK_SIZE} columns
+require MET: CCPP host, step 1: ccpp_physics_run group catchem1, columns 1 to ${PROTOS_CCPP_BLOCK_SIZE}: CATChem context rejected the token-bound host tendency contribution
+forbid MET: CCPP host, step [2-9]
+"
+)
+add_test(
+  NAME log_cece_met_catchem_ccpp_blocks
+  COMMAND
+    ${CMAKE_COMMAND} -DRUN_DIR=${_run_blocks} -DSPEC=${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_catchem_ccpp_blocks.spec
+    -P ${_log_check}
+)
+set_tests_properties(
+  log_cece_met_catchem_ccpp_blocks
+  PROPERTIES FIXTURES_REQUIRED cece_met_catchem_ccpp_blocks_fails_run LABELS ci TIMEOUT 120
+)
+
 if(NOT EXISTS ${PROJECT_SOURCE_DIR}/tools/defaults/manifest_realistic.yaml)
   return()
 endif()
@@ -515,17 +563,19 @@ ccpp_control(_day wm ${_all_steps} 3600 ${_ctl_day_ceiling_kb})
 # The same science config, inventories and meteorology through the cap (catchem_cece_control) and through CCPP
 # (catchem_ccpp_cece_control): MET's tracer totals, tracer by tracer at every step. This is the comparison that
 # reaches dust, wet deposition and the two chemistry schemes; the pairs above and in protos/met_catchem do not.
-# The pathways run the processes in different orders (the cap follows the config's run_phases: seasalt, dust,
-# carbchem, settling, drydep, so4chem, wetdep; the suite runs seasalt, dust, wetdep, settling, drydep, so4chem,
-# carbchem), so the totals are not expected to agree to rounding.
 #
 # Measured over the two hours on the cloud builder, 2026-12-22 (runbook.md section 30): dust 1.783e-4 on all
 # five bins, so2 9.094e-5, so4 6.412e-5, no3 and oh 1.036e-5, h2o2 1.028e-5, sea salt and the carbon tracers
-# 2.8e-6 to 2.9e-6. Dust emission is proportional to the surface air density, which the two pathways compute
-# with different dry-air gas constants (287.0 through the cap, 287.05 in catchem_ccpp_conversion.F90: 1.74e-4);
-# 1.036e-5 is the dry-air molar mass (28.9644 against 28.9647). The so2 and so4 differences and the 2.8e-6 are
-# not attributed. The tolerance is the largest measured difference with half as much again; the day (label wm)
-# is registered and has not been run, so it may need its own value.
+# 2.8e-6 to 2.9e-6. The cause is two constants CATChem's drivers disagree on: dry air's gas constant (287.0
+# through the cap, 287.05 in catchem_ccpp_conversion.F90) and its molar mass (28.9644 against 28.9647). With
+# both made equal in a probe run the differences were dust 3.1e-6, so4 3.3e-6, no3 and oh at rounding, h2o2
+# 7.5e-9, sea salt 2.4e-7, carbon at most 1.8e-7, and so2 3.5e-5. That so2 remainder grows by about 5e-6 of
+# the burden a step (less sulfur leaves through CCPP) and is not attributed. The pathways also order the
+# processes differently (the cap follows the config's run_phases: seasalt, dust, carbchem, settling, drydep,
+# so4chem, wetdep; the suite runs seasalt, dust, wetdep, settling, drydep, so4chem, carbchem); the cap run in
+# the suite's order changed so2, so4 and dust in no digit shown, so the order is not the cause.
+# The tolerance is the largest measured difference with half as much again. The day (label wm) is registered
+# and has not been run; the so2 remainder grows with time, so the day may need its own value.
 set(PROTOS_CCPP_CONTROL_TOTALS_RTOL 3e-4 CACHE STRING "Relative tolerance of the no-CHM control run's tracer totals against the cap's control run")
 # All of them: the fourteen of the analytic set and the five dust bins the realistic set adds, which are
 # non-zero only because the dust scheme emits on the mock soil (tools/realistic_defaults.py).

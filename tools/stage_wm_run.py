@@ -118,6 +118,13 @@ class StageRequest(Strict):
         ge=1,
         description="Run length in hours (run_hours:), at most the manifest's clock; null for the whole clock.",
     )
+    ccpp_block_size: int | None = Field(
+        default=None,
+        ge=1,
+        description="Columns per call of the CCPP run phase (ccpp_block_size:): MET runs each group of the suite "
+        "once per block of at most this many of a PET's columns. Null for the fork's host's way, one call over "
+        "all of them. Only for a rung with a ccpp_suite.",
+    )
     fault: Fault | None = Field(
         default=None,
         description="A driver-configuration mistake to stage: the component list with CECE before ATM, or "
@@ -145,6 +152,8 @@ class StageRequest(Strict):
                 f"regdecomp {self.regdecomp[0]} x {self.regdecomp[1]} must equal the PET count per tile "
                 f"{self.pets // tiles}"
             )
+        if self.ccpp_block_size is not None and self.rung.ccpp_suite is None:
+            raise ValueError("--ccpp-block-size needs a rung with a ccpp_suite")
         needs = {Fault.COMPONENT_ORDER: "CECE", Fault.PHASE_ORDER: "ATM"}
         if self.fault is Fault.UNKNOWN_SUITE:
             if self.rung.ccpp_suite is None:
@@ -490,6 +499,8 @@ def prototype_block(request: StageRequest) -> str:
         # (the unknown_suite fault names one that no build holds)
         unknown = "_unknown" if request.fault is Fault.UNKNOWN_SUITE else ""
         keys.append(("ccpp_suite", request.rung.ccpp_suite + unknown))
+        if request.ccpp_block_size is not None:
+            keys.append(("ccpp_block_size", request.ccpp_block_size))
     if request.rung.fv3_like:
         # MET removes its unconnected exports and checks the hosted imports' time at phase1, as UFSATM does.
         keys.append(("met_fv3_like", "true"))
@@ -681,6 +692,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="run length in hours, at most the manifest's clock (default: the whole clock); written as run_hours:",
     )
     parser.add_argument(
+        "--ccpp-block-size",
+        type=int,
+        default=None,
+        help="columns per call of the CCPP run phase, for a rung with a ccpp_suite (default: one call over all "
+        "of a PET's columns, as the fork's host makes); written as ccpp_block_size:",
+    )
+    parser.add_argument(
         "--regdecomp",
         nargs=2,
         type=int,
@@ -752,6 +770,7 @@ def build_request(args: argparse.Namespace) -> StageRequest:
             else (args.regdecomp[0], args.regdecomp[1]),
             grid_source=GridSource(args.grid_source),
             hours=args.hours,
+            ccpp_block_size=args.ccpp_block_size,
             fault=None if args.fault is None else Fault(args.fault),
             prototype=args.prototype or rung.prototype,
             data_root=(args.data_root or Path.cwd()).resolve(),
