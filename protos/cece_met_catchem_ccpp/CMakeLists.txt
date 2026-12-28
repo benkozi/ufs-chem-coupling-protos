@@ -566,16 +566,21 @@ ccpp_control(_day wm ${_all_steps} 3600 ${_ctl_day_ceiling_kb})
 #
 # Measured over the two hours on the cloud builder, 2026-12-22 (runbook.md section 30): dust 1.783e-4 on all
 # five bins, so2 9.094e-5, so4 6.412e-5, no3 and oh 1.036e-5, h2o2 1.028e-5, sea salt and the carbon tracers
-# 2.8e-6 to 2.9e-6. The cause is two constants CATChem's drivers disagree on: dry air's gas constant (287.0
-# through the cap, 287.05 in catchem_ccpp_conversion.F90) and its molar mass (28.9644 against 28.9647). With
-# both made equal in a probe run the differences were dust 3.1e-6, so4 3.3e-6, no3 and oh at rounding, h2o2
-# 7.5e-9, sea salt 2.4e-7, carbon at most 1.8e-7, and so2 3.5e-5. That so2 remainder grows by about 5e-6 of
-# the burden a step (less sulfur leaves through CCPP) and is not attributed. The pathways also order the
-# processes differently (the cap follows the config's run_phases: seasalt, dust, carbchem, settling, drydep,
-# so4chem, wetdep; the suite runs seasalt, dust, wetdep, settling, drydep, so4chem, carbchem); the cap run in
-# the suite's order changed so2, so4 and dust in no digit shown, so the order is not the cause.
-# The tolerance is the largest measured difference with half as much again. The day (label wm) is registered
-# and has not been run; the so2 remainder grows with time, so the day may need its own value.
+# 2.8e-6 to 2.9e-6. Over the day (label wm, 2026-12-28): so2 2.223e-4, dust 1.891e-4, so4 6.412e-5, the
+# carbon tracers 1.3e-5 to 1.6e-5, no3, oh and h2o2 1.04e-5, sea salt 5.9e-6.
+# Probe runs with temporary edits took them apart (runbook.md section 30):
+# - CATChem's CCPP conversion module and its core define dry air differently: gas constant 287.05 against
+#   287.0, molar mass 28.9647 against 28.9644, and the water-vapour factor of moist air density Rv/Rd - 1 with
+#   Rv 461.5 against (28.9644/18.016) - 1. With the three made consistent: dust 2.3e-8, no3, oh and h2o2 at
+#   rounding or 1.5e-9, carbon at most 1.4e-7, so4 3.5e-6, sea salt 2.5e-7, so2 3.4e-5.
+# - That so2 remainder (about 4e-6 of the burden more each step through CCPP) is half in the so4chem process
+#   and half in drydep: without so4chem it is 1.9e-5, without both it is 9.5e-16.
+# - The pathways order the processes differently (the cap follows the config's run_phases: seasalt, dust,
+#   carbchem, settling, drydep, so4chem, wetdep; the suite runs seasalt, dust, wetdep, settling, drydep,
+#   so4chem, carbchem); the cap run in the suite's order changed so2, so4 and dust in no digit shown. Wet
+#   deposition changes nothing either: MET's precipitation is zero.
+# The tolerance is the two hours' largest difference with half as much again; the day's largest is 1.35 times
+# under it.
 set(PROTOS_CCPP_CONTROL_TOTALS_RTOL 3e-4 CACHE STRING "Relative tolerance of the no-CHM control run's tracer totals against the cap's control run")
 # All of them: the fourteen of the analytic set and the five dust bins the realistic set adds, which are
 # non-zero only because the dust scheme emits on the mock soil (tools/realistic_defaults.py).
