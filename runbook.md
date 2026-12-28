@@ -1476,7 +1476,7 @@ What changed for the image, and what did not:
 | `tools/ci.sh test 'ci\|c96' -R 'superbuild_\|c96'`: the three fixed tests and the `c96` label in one run | cloud builder | 10 of 10 in 408.8 s: the three `superbuild_*` tests; `proto_met_catchem_c96` (12 PETs) 86.9 s, `proto_cece_met_c96` 47.1 s, `proto_cece_met_c96_np24` 27.7 s, `proto_cece_met_catchem_c96` 235.8 s and 2.28 GB per PET at the end (240.4 s and 2.27 GB with the Kokkos-off CATChem, section 18); no `ERROR` line in its PET 0 log; `esmApp`: `0 catchem_yaml::, 188 YAML:: defined; shared: 1 libyaml-cpp` |
 | the whole superbuild and `pytest` plus `ctest -L '^(ci\|c96)$'`, by ufs-chem-assay (`813fd43`; its `ufs-chem-coupling-protos` application, one run on a fresh root) | **Gaea C7**: Intel oneAPI 2025.3.1 (`icx`, `icpx`, `ifx`), cray-mpich 9.2.0, spack-stack 2.2.0 with ESMF 9.0.0b17, Kokkos and Kokkos Kernels 5.1.1, ArborX 2.1, yaml-cpp 0.8.0, CMake 3.31.11; build and tests on compute nodes | **Build:** the three targets in one build directory, configured and built in two `srun` steps of 8 cores, about two minutes in all. CECE reports Kokkos, yaml-cpp, ESMF (`9.0.0 beta snapshot`), mdspan and netCDF as `system` and ArborX `found via find_package`; CATChem `Using system Kokkos 5.1.1`; the prototypes `ESMF linked shared`, `CATChem link set: installed yaml-cpp 0.8.0 ...; Kokkos ON` with 12 archives, `CECE link set: installed Kokkos Kernels 5.1.1`. `ifx` compiles `esmApp` and `grid_probe` without an option for their long lines. **Source:** `--fetch-only` against the EMC server, four times, 13 files each. **Tests**, one 24-task job without a network: `pytest` 310 passed, coverage 100 %, Python 3.14.10; `ctest` 61 of 61 in 414.1 s (54 `ci`, 7 `c96`), every MPI run an `srun` step. `esmf_version` prints `major.minor.revision=9.0.0 string=9.0.0 beta snapshot`. `proto_cece_met_catchem` 36.1 s, the 12-PET run 24.6 s, the realistic run 59.4 s, `proto_cece_met_catchem_c96` 152.6 s, `proto_cece_met_c96_np24` 7.4 s. Every registered tolerance holds unchanged: the analytic conservation checks at 2e-6, the 6-PET against 12-PET totals at 1e-12, the realistic ones at their measured 1.513e-5 and 1.791e-3; the memory ceilings hold (`log_cece_met_catchem`, 28 checks). The job's peak resident memory was 5.7 GB |
 | the same on `feature/one-ladder-for-config` (`d069cec`, the ladder of section 24), by ufs-chem-assay (`6dd053c`, 0.1.0-rc.17; graph run `01MAD8R0369BVE0SDVPTQ7CBSF`, 2026-12-21, a fresh root and a fresh clone; test job 269311602) | **Gaea C7**: the same stack (spack-stack 2.2.0, ESMF 9.0.0b17, Kokkos 5.1.1), `RelWithDebInfo`, `-DPROTOS_MEMORY_CEILING_HEADROOM_KB=800000`, `-fp-model=precise` | source, build and test nodes passed; the report has no issue. `pytest` 364 passed; `ctest` **96 of 96** in 484.7 s: the 79 `ci` names of the cloud run and the 17 of `c96` (4 model runs, their `stage_` and `verify_` pairs, 3 `gen_configs_*_c96`, 2 mock-data sets); `gen_configs_c48_np12` is gone. `log_cece_met` passes its 10 checks, one of which requires the driver's `run sequence line "CECE -> ATM" added before "ATM phase2"`: `NUOPC_FreeFormatAdd(line=)` inserts under ESMF 9.0.0b17 as under 8.9.1. Conservation as printed: 1.513e-05 (`anthro1/SO2`) and 1.791e-03 (`dust/sep`), the cloud run's values; the other conservation checks pass (their values are past the 1 KB ctest keeps of a passing test). Run times: `proto_met_catchem` 13.2 s (12 PETs 10.4, C96 48.0), `proto_cece_met` 5.2 s (12 PETs 4.3, C96 19.7, C96 on 24 PETs 7.8), `proto_cece_met_catchem` 51.7 s (12 PETs 49.9, realistic 66.7, C96 170.2). Memory per PET at the end: 662 MB analytic, 850 MB realistic. The job's peak resident memory was 2.3 GB. Against the row above the three-component runs are slower (36.1, 24.6, 59.4 and 152.6 s there); the two rows are three weeks of CECE and prototype commits apart and no run separates this change from the rest, while the cloud builder's before and after at `516d2e0` showed none (section 24) |
-| the same on `feature/catchem-ccpp-cece` (`fe32ef4`, CATChem `fa5ed318`, ccpp-framework `b992db8`: the CCPP rungs of sections 26 to 30), by ufs-chem-assay (`6dd053c`, 0.1.0-rc.17; graph run `01MAYXDTKF6VMX92DFZ1K3KFYZ`, 2026-12-28, a fresh root and a fresh clone; build job 269350615, test job 269350616) | **Gaea C7**: the same stack (Intel oneAPI 2025.3.1, spack-stack 2.2.0, ESMF 9.0.0b17, Kokkos 5.1.1), `RelWithDebInfo`, `-DPROTOS_MEMORY_CEILING_HEADROOM_KB=800000`, `-fp-model=precise` | source, build and test nodes passed; the report has no issue. **The first Intel compile of the CCPP pieces** (CATChem's CCPP drivers, the generated caps, the host): the superbuild took 2 min 25 s, capgen ran on the environment's Python 3. `pytest` 463 passed; `ctest` **169 of 169** in 920.0 s (the 152 `ci` names of the cloud run and the 17 of `c96`); the test job 957 s of its 45 minutes, peak resident memory 4.78 GB (2.33 GB before). Run times: `proto_met_catchem_ccpp` 35.5 s, `proto_cece_met_catchem_ccpp` 16.8 s, `proto_wm_catchem_ccpp_cece_control` 68.5 s against the cap's `proto_wm_catchem_cece_control_cap` 26.9 s (cloud builder: 67.4, 28.3, 136.3, 42.4), `proto_cece_met_all` 82.3 s; the blocked failure case stops in 1.9 s. The cap's rungs are slower than in the row above: `proto_met_catchem` 31.0 s (13.2), 12 PETs 19.8 s (10.4), C96 87.6 s (47.9), `proto_cece_met_catchem` 65.7 s (51.7), C96 218.6 s (170.2); the cloud builder shows the same step at the CATChem merge (30.3 s to 46.9 s at `0eb52fe0`), so it came with the merged CATChem and is not attributed further. Totals, cap against CCPP, as far as ctest's 1 KB of a passing test goes: the analytic pair as on the cloud builder to four digits (sea salt 2.446e-07, `so2`, `no3`, `h2o2` 1.036e-05, `oh` 1.640e-04), `met_catchem`'s pair sea salt 2.800e-06, the control pair sea salt 2.800e-06, `so2` 9.100e-05 (9.094e-05 with GCC), `no3`, `oh` 1.036e-05, `h2o2` 1.028e-05; the dust lines and the summary are past the 1 KB, and the test passed at `--rtol` 3e-4. Memory per PET at the end (largest of six): the control rung through CCPP 1,297,020 KB (1,003,972 on the cloud builder; ceiling here 1,950,000), `cece_met_catchem_ccpp` 973,056 KB, `cece_met_all` 596,864 KB, realistic 809,604 KB, and `cece_met_catchem` 1,395,548 KB against 662,336 in the row above: section 20's rank-0 excess, confirmed from the run's PET logs (PET 0 1,395,548 KB, PETs 1 to 5 592,264 to 605,432 KB). Not in this run: the `ccpp` and `wm` labels (the day-long runs), the weather model. |
+| the same on `feature/catchem-ccpp-cece` (`fe32ef4`, CATChem `fa5ed318`, ccpp-framework `b992db8`: the CCPP rungs of sections 26 to 30), by ufs-chem-assay (`6dd053c`, 0.1.0-rc.17; graph run `01MAYXDTKF6VMX92DFZ1K3KFYZ`, 2026-12-28, a fresh root and a fresh clone; build job 269350615, test job 269350616) | **Gaea C7**: the same stack (Intel oneAPI 2025.3.1, spack-stack 2.2.0, ESMF 9.0.0b17, Kokkos 5.1.1), `RelWithDebInfo`, `-DPROTOS_MEMORY_CEILING_HEADROOM_KB=800000`, `-fp-model=precise` | source, build and test nodes passed; the report has no issue. **The first Intel compile of the CCPP pieces** (CATChem's CCPP drivers, the generated caps, the host): the superbuild took 2 min 25 s, capgen ran on the environment's Python 3. `pytest` 463 passed; `ctest` **169 of 169** in 920.0 s (the 152 `ci` names of the cloud run and the 17 of `c96`); the test job 957 s of its 45 minutes, peak resident memory 4.78 GB (2.33 GB before). Run times: `proto_met_catchem_ccpp` 35.5 s, `proto_cece_met_catchem_ccpp` 16.8 s, `proto_wm_catchem_ccpp_cece_control` 68.5 s against the cap's `proto_wm_catchem_cece_control_cap` 26.9 s (cloud builder: 67.4, 28.3, 136.3, 42.4), `proto_cece_met_all` 82.3 s; the blocked failure case stops in 1.9 s. The cap's rungs are slower than in the row above: `proto_met_catchem` 31.0 s (13.2), 12 PETs 19.8 s (10.4), C96 87.6 s (47.9), `proto_cece_met_catchem` 65.7 s (51.7), C96 218.6 s (170.2); the cloud builder shows the same step at the CATChem merge (30.3 s to 46.9 s at `0eb52fe0`), so it came with the merged CATChem; section 31 attributes most of it and removes it. Totals, cap against CCPP, as far as ctest's 1 KB of a passing test goes: the analytic pair as on the cloud builder to four digits (sea salt 2.446e-07, `so2`, `no3`, `h2o2` 1.036e-05, `oh` 1.640e-04), `met_catchem`'s pair sea salt 2.800e-06, the control pair sea salt 2.800e-06, `so2` 9.100e-05 (9.094e-05 with GCC), `no3`, `oh` 1.036e-05, `h2o2` 1.028e-05; the dust lines and the summary are past the 1 KB, and the test passed at `--rtol` 3e-4. Memory per PET at the end (largest of six): the control rung through CCPP 1,297,020 KB (1,003,972 on the cloud builder; ceiling here 1,950,000), `cece_met_catchem_ccpp` 973,056 KB, `cece_met_all` 596,864 KB, realistic 809,604 KB, and `cece_met_catchem` 1,395,548 KB against 662,336 in the row above: section 20's rank-0 excess, confirmed from the run's PET logs (PET 0 1,395,548 KB, PETs 1 to 5 592,264 to 605,432 KB). Not in this run: the `ccpp` and `wm` labels (the day-long runs), the weather model. |
 
 ### The memory ceiling on Gaea C7: two failures in six runs, and a headroom (2026-12-01)
 
@@ -2628,7 +2628,7 @@ CECE's emissions now reach CATChem with no CHM component. CATChem has a CCPP emi
 
 | | |
 | --- | --- |
-| CATChem commit | `fa5ed318` on `feature/cece-coupling-ccpp` (local; not pushed) |
+| CATChem commit | `fa5ed318` on `feature/cece-coupling-ccpp` (on GitHub since 2026-12-28) |
 | Rungs | `cece_met_catchem_ccpp`, `catchem_ccpp_cece_control`: `ATM CECE`, driver row `atm_cece_first`, `hosted_imports: all` |
 | Suites | `protos/ccpp/suites/suite_cece_met_catchem_ccpp.xml`, `suite_catchem_ccpp_cece_control.xml` (written by `python -m tools.ccpp_suite`) |
 | Checked-in set | `configs/wm/catchem_ccpp_cece_control` (5 files; `update_wm_configs_catchem_ccpp_cece_control` refreshes it) |
@@ -2836,7 +2836,7 @@ Cloud builder amd64 node unless noted; 6 PETs, C48, 127 levels, 720 s steps.
 | `tools/ci.sh test ci` | **152 of 152 in 821.2 s** (16:27 with the image build); longest `proto_wm_catchem_ccpp_cece_control` 136.3 s |
 | `tools/ci.sh test ccpp` | **26 of 26 in 1550.1 s** (26:17): `proto_met_catchem_ccpp_day` 801.7 s, `proto_cece_met_catchem_ccpp_day` 341.3 s, `proto_met_catchem_removal_day` 287.4 s, `proto_cece_met_catchem_cap_day` 84.4 s |
 | the analytic pair over the day (in that run) | 14 of 14 non-zero, largest 1.640e-04 (`oh`); `so2`, `no3`, `h2o2` 1.036e-05; sea salt 2.446e-07; `so4`, `oc`, `bc` at most 7.1e-15; under `--rtol` 2e-4 |
-| `tools/ci.sh test wm` | **18 of 18 in 2167.9 s** (36:38): the cap's day 480.0 s (336 s before the dust tracers and emitting dust), this rung's day 1657.7 s, its conservation check 18.2 s |
+| `tools/ci.sh test wm` | **18 of 18 in 2167.9 s** (36:38): the cap's day 480.0 s (336 s before the CATChem merge, the dust tracers and emitting dust; section 31 separates the merge's share), this rung's day 1657.7 s, its conservation check 18.2 s |
 | the control pair over the day (in that run) | **19 of 19 non-zero, largest 2.223e-04** (`so2`); dust 1.891e-04; `so4` 6.412e-05; `oc2` 1.629e-05, `oc1` 1.459e-05, `bc2` 1.400e-05, `bc1` 1.293e-05; `no3`, `oh` 1.036e-05, `h2o2` 1.028e-05; sea salt 5.938e-06; under `--rtol` 3e-4 |
 | resident memory per PET over the day | this rung: 1,413,772 KB at the end, peak 1,672,144 KB; the cap's set: 1,312,812 KB at the end, peak 1,470,332 KB |
 | **attribution probes, 2026-12-28** (each `tools/ci.sh test ci -R ...` on temporary edits, reverted) | |
@@ -2857,3 +2857,68 @@ The control rung's day grows from 0.65 GB after initialization to 1.40 GB, as th
 - **What separates the pathways inside `so4chem` and `drydep`** (the `so2` remainder), and sea salt's 2.4e-7. Both are inside CATChem; the tolerances carry them.
 - The registered tests have not run on a tree later than `55731c8`; the commit after it changes this runbook and a CMake comment only.
 - Nothing was pushed. `extern/CATChem` points at `fa5ed318`, which exists only in this checkout until `feature/cece-coupling-ccpp` is pushed to the fork; the cloud image builds from the working tree, so the runs above do not need the push.
+
+## 31. The step cost the merged CATChem added, and its fix (issue #30, 2026-12-28)
+
+The runs through CATChem's NUOPC cap slowed at the commit that merged `bbakernoaa/CATChem@feat/catchem_ccpp` (section 25): `proto_met_catchem` from 30.3 s to 46.9 s on the cloud builder and from 13.2 s to 31.0 s on Gaea C7, with `proto_cece_met` (no CATChem) unchanged. The merge brought 366 commits, none on `ufs-community/CATChem` `develop`. No CCPP code runs in those rungs, so this is CATChem's core and any host that builds it pays: the weather model's `catchem_control` would, from the first commit that pins the merged CATChem (`feature/cece-nuopc` pins `9e8085c4`, before the merge).
+
+| | |
+| --- | --- |
+| CATChem commit | `2dbe7e9a` on `feature/cece-coupling-ccpp` (local; not pushed) |
+| Files | `src/core/catchem_execution_plan.{hpp,cpp}`, `src/core/catchem_core.cpp`, `tests/test_execution_plan.cpp` |
+
+### The cause
+
+`Core::execute_process` (`extern/CATChem/src/core/catchem_core.cpp`) ended every process of every step with `publish_products(..., input_fingerprint(index, state), input_field_fingerprints(index, state))`. Both arguments read every byte of every field the process declares as an input, with a byte-at-a-time FNV-1a loop (`hash_bytes` in `catchem_execution_plan.cpp`), and `input_fingerprint` calls `input_field_fingerprints` itself, so the inputs were read twice. `publish_products` stores the result only on the products a process declares. One process declares a product: photolysis (`photolysis_rate_*`). For every other process the two passes were thrown away. Sea salt, dry and wet deposition and the emission step declare the whole concentration array as an input: 32.8 MB per PET at C48 on six PETs with 14 tracers.
+
+### The fix
+
+`ExecutionPlan::publish_products(index, mechanism_identity, interval, import_generation, state)` is a new overload. It returns before reading anything when the process declares no product. Otherwise it reads the inputs once and combines the process fingerprint from the per-field ones (`input_fingerprint(index, fields)`, the second half of the old `input_fingerprint`). What is stored on a product is unchanged, so `product_is_current` and the consumer's check before a process runs behave as before. `Core::execute_process` calls the overload. `input_fingerprint_passes()` counts the passes, for the test.
+
+No result changes: the fingerprints are bookkeeping. The `ci` label's comparisons of totals (cap against CCPP, restart against one run, PET counts) passed unchanged.
+
+### Tests
+
+| Test | Where | What it holds |
+| --- | --- | --- |
+| `test_execution_plan` (CATChem, `catchem_add_architecture_test`) | `extern/CATChem/tests/test_execution_plan.cpp` | publishing for a process without a product reads no input; for a process with one it reads them once; the stored per-field and combined fingerprints equal `input_field_fingerprints` and `input_fingerprint`; the product is current, and stale after an input changes. It reports through its exit status and not `assert`, which CATChem's `RelWithDebInfo` build removes (`-DNDEBUG`) |
+
+Red first: with the overload written as the old call (always, twice) the test failed on the two pass counts and nothing else.
+
+### Measured (2026-12-28)
+
+| Check | Where | Result |
+| --- | --- | --- |
+| `test_execution_plan` before the fix | local image (GCC 13, Rosetta), CATChem built with `CATCHEM_BUILD_TESTING=ON` | exit 1: `a process without products reads no input to publish`, `a process with a product reads its inputs once, not twice` |
+| `test_execution_plan` after | the same | exit 0 |
+| CATChem's whole suite, `ctest` in `/opt/catchem/build` | the same | all but two pass. `test_ccpp_context` opens `context_init_failure.yml` for writing in the source tree, which is mounted read-only here. `test_fetch_deps` fails on `test_musica_rows_are_the_pins_of_the_musica_submodule`: the MUSICA pin table against the submodule's pins (section 25; the pin is `develop`'s by decision). Neither touches this change |
+| CATChem's pre-commit hooks on the four files (clang-format, codespell, whitespace) | local | pass |
+| `tools/ci.sh test ci` with the fix | cloud builder (GCC 13) | **152 of 152 in 740.7 s** (15:30 with the image build); 821.2 s before |
+
+Run times on the cloud builder, seconds, one run each (the spread between runs is not measured):
+
+| Test | before the merge | merged (`55731c8`) | with the fix |
+| --- | --- | --- | --- |
+| `proto_met_catchem` (sea salt, 6 PETs) | 30.3 | 49.1 | 34.7 |
+| `proto_met_catchem_np12` | | 28.6 | 21.1 |
+| `proto_met_catchem_removal` | | 24.7 | 18.5 |
+| `proto_cece_met_catchem` | 72.3 | 84.2 | 69.5 |
+| `proto_cece_met_catchem_np12` | | 71.7 | 64.3 |
+| `proto_cece_met_catchem_realistic` | | 85.3 | 69.8 |
+| `proto_wm_catchem_cece_control_cap` (eight processes, the cap) | | 42.4 | 32.2 |
+| `proto_wm_catchem_ccpp_cece_control` (the same through CCPP) | | 136.3 | 128.5 |
+| `proto_met_catchem_ccpp` | | 67.4 | 63.6 |
+| `proto_cece_met_catchem_ccpp` | | 28.3 | 28.0 |
+| `proto_cece_met` (no CATChem) | 12.2 | 12.1 | 12.6 |
+
+The fix returns 14 of the 19 s the merge added to `proto_met_catchem`. The 4 s left are not attributed; the derived-field routines' per-cell validation with a host/device sync each (`catchem_state_manager.hpp`), also new in the merge, is the candidate.
+
+### What this does not fix: CCPP against the cap
+
+The CCPP control rung is still four times the cap's (128.5 s against 32.2 s) for the same eight processes, and it gained 8 s where the cap gained 10 s: the fingerprints were the same cost on both pathways, and CCPP's extra 96 s is elsewhere. By reading, not by a profile: each scheme call in `extern/CATChem/drivers/ccpp` starts an import generation, binds the meteorology, rebuilds the densities, gathers and copies all constituents, runs one process and stages a tendency, and a second scheme applies it. The prototype host only calls the generated `ccpp_physics_run`, so `fv3atm` should pay the same; that is not measured.
+
+### Not run
+
+- Gaea C7 with the fix, and the `wm` label's day runs (the cap's day was 480.0 s with the merged CATChem).
+- A profile of either pathway.
+- The weather model with any merged CATChem.
