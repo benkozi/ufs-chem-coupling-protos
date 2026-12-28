@@ -2864,8 +2864,8 @@ The runs through CATChem's NUOPC cap slowed at the commit that merged `bbakernoa
 
 | | |
 | --- | --- |
-| CATChem commit | `2dbe7e9a` on `feature/cece-coupling-ccpp` (local; not pushed) |
-| Files | `src/core/catchem_execution_plan.{hpp,cpp}`, `src/core/catchem_core.cpp`, `tests/test_execution_plan.cpp` |
+| CATChem commits | `2dbe7e9a` (the fingerprints) and `9efd688c` (the CCPP drivers' loop order, below) on `feature/cece-coupling-ccpp` (local; not pushed) |
+| Files | `src/core/catchem_execution_plan.{hpp,cpp}`, `src/core/catchem_core.cpp`, `tests/test_execution_plan.cpp`; `drivers/ccpp/catchem_ccpp_adapter.F90`, `drivers/ccpp/catchem_wetdep.F90` |
 
 ### The cause
 
@@ -2913,12 +2913,65 @@ Run times on the cloud builder, seconds, one run each (the spread between runs i
 
 The fix returns 14 of the 19 s the merge added to `proto_met_catchem`. The 4 s left are not attributed; the derived-field routines' per-cell validation with a host/device sync each (`catchem_state_manager.hpp`), also new in the merge, is the candidate.
 
-### What this does not fix: CCPP against the cap
+### CCPP against the cap: the profile
 
-The CCPP control rung is still four times the cap's (128.5 s against 32.2 s) for the same eight processes, and it gained 8 s where the cap gained 10 s: the fingerprints were the same cost on both pathways, and CCPP's extra 96 s is elsewhere. By reading, not by a profile: each scheme call in `extern/CATChem/drivers/ccpp` starts an import generation, binds the meteorology, rebuilds the densities, gathers and copies all constituents, runs one process and stages a tendency, and a second scheme applies it. The prototype host only calls the generated `ccpp_physics_run`, so `fv3atm` should pay the same; that is not measured.
+The CCPP control rung was four times the cap's after the fingerprint fix (128.5 s against 32.2 s) for the same eight processes. A `gprof` profile of the two pathways says where: not in the science, and not in the prototype host.
+
+The pair profiled is `met_catchem_removal` (cap) and `met_catchem_ccpp`, without settling (its optics tables are NetCDF), on the analytic grid, 40 steps, 6 PETs, in the local image under Rosetta. CPU seconds summed over the six PETs:
+
+| | Cap | CCPP | CCPP with `9efd688c` |
+| --- | --- | --- | --- |
+| the processes themselves (`Core::execute_process`) | 110.9 | 110.6 | 110.0 |
+| `catchem_ccpp_stage_tendency`: convert every constituent back to host units (`catchem_ccpp_convert_to_host`), difference it into a tendency, hand it to the context | | 99.5 | 54.7 |
+| `catchem_ccpp_gather`: convert every constituent of every cell to CATChem's units | | 48.1 | 41.2 |
+| `catchem_apply_tendency_run`: the second scheme, which validates the tendency and adds it | | 44.8 | 45.8 |
+| the wet deposition driver's `interpolate_flux_to_interfaces` | | 15.5 | 7.0 |
+| the rest (the cap's field transforms; the drivers' own code, the context's staging copy, the density state) | about 15 | about 22 | about 22 |
+| total in the model's advance | 125.7 | 340.8 | 281.5 |
+| wall time of the run | 27 s | 79 s | 65 s |
+
+Each scheme call converts all mapped constituents (23 here) in every cell to CATChem's units, runs one process, converts all of them back, takes the difference as a tendency, and a second scheme adds it. The conversions call a module procedure per cell and constituent (4.8e9 calls in this run), and each stage checks every value and copies the arrays: `ccpp_context_apply_tendency` alone passes over the tendency seven times. The cap converts once per step for all processes together.
+
+`gprof` names two of these wrongly, because the routines have local symbols: its `catchem_wetdep_driver_MOD_bind_2d` is `interpolate_flux_to_interfaces`, and its `catchem_wetdep_driver_register` is the adapter's `convert_dry_mass_ratio_to_host` (`nm -n` on the executable shows the neighbours).
+
+### What `9efd688c` changes
+
+Memory order only, so no value changes:
+
+- `catchem_ccpp_gather`, `catchem_ccpp_convert_to_host` and `catchem_ccpp_stage_tendency` looped over levels inside columns. The arrays are (column, level, constituent), so each step of the inner loop was one whole level apart in memory. The three loops are interchanged; each cell is still converted on its own.
+- `interpolate_flux_to_interfaces` searched a column's levels once per interface in the host's arrays, with the same stride. It copies one column into contiguous storage and runs the same search and arithmetic on it.
+
+| Check | Where | Result |
+| --- | --- | --- |
+| `met_tracer_totals.yaml` of the profiled run, before and after | local image | identical byte for byte (`cmp`) |
+| the interpolation before and after on 2304 random columns of 127 levels: increasing, reversed, centres on interfaces, non-monotonic | local image, a scratch program (not a registered test: the routine is private to the driver, and MET's precipitation is zero, so no registered run exercises it with a flux) | every value and flag equal bit for bit; 35 ms to 14 ms a call |
+| `tools/ci.sh test ci -R "met_catchem_ccpp\|met_catchem_removal\|cece_met_catchem_c[ac]p\|catchem_ccpp_cece_control\|catchem_cece_control"` | cloud builder (GCC 13) | **55 of 55 in 288.2 s** (5:45 with the image build), the three comparisons of totals among them |
+
+Run times on the cloud builder, seconds, one run each:
+
+| Test | with `2dbe7e9a` | with `9efd688c` |
+| --- | --- | --- |
+| `proto_met_catchem_removal` (cap) | 18.5 | 18.5 |
+| `proto_met_catchem_ccpp` | 63.6 | 54.9 |
+| `proto_cece_met_catchem_ccpp` | 28.0 | 23.8 |
+| `proto_wm_catchem_cece_control_cap` (cap) | 32.2 | 31.5 |
+| `proto_wm_catchem_ccpp_cece_control` | 128.5 | 112.3 |
+
+The control rung through CCPP is still 3.6 times the cap's. What is left is the design of the round trip, per process: three conversions of every constituent, the per-cell procedure calls, and the validation passes. Converting once per group of schemes and not once per scheme would divide that by the number of processes, and would change rounding (each process's result is clamped and rounded to host units before the next one today), so it is a change for CATChem's CCPP authors and not made here.
+
+### Profiling locally
+
+The image has `gprof`. A second build tree with `-pg` in a volume of its own leaves the working trees alone; CATChem's archives are static, so its code is sampled, and each rank writes `gmon.<pid>` with `GMON_OUT_PREFIX`:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD":/repo:ro -v protos-prof:/prof -e CATCHEM_ROOT=/prof/catchem ufs-chem-coupling-protos:dev bash -c 'cmake -S /repo/extern/CATChem -B /prof/catchem/build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCATCHEM_BUILD_NUOPC=ON -DCATCHEM_BUILD_TESTING=OFF -DCATCHEM_ENABLE_KOKKOS=ON -DCATCHEM_BUILD_MUSICA=OFF -DCATCHEM_USE_SYSTEM_YAML_CPP=ON -DCMAKE_CXX_FLAGS=-pg -DCMAKE_C_FLAGS=-pg -DCMAKE_Fortran_FLAGS=-pg && cmake --build /prof/catchem/build -j12 && cmake -S /repo -B /prof/protos -DCATCHEM_ROOT=/prof/catchem -DPROTOS_CATCHEM_SOURCE_DIR=/repo/extern/CATChem -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS=-pg -DCMAKE_C_FLAGS=-pg -DCMAKE_Fortran_FLAGS=-pg -DCMAKE_EXE_LINKER_FLAGS=-pg && cmake --build /prof/protos -j12'
+```
+
+Then, in the same container layout: `make_mock_data --resolution C48 --out /prof/data/C48`, `gen_configs` and `stage_wm_run --grid-source analytic --hours 8` for the two rungs with a copy of the ladder whose `settling` is `'off'` (`--ladder`), `GMON_OUT_PREFIX=gmon mpiexec -n 6 -x GMON_OUT_PREFIX /prof/protos/protos/met_catchem/esmApp ufs.configure` in each run directory, and `gprof -b -q /prof/protos/protos/met_catchem/esmApp gmon.*`. Time spent in shared libraries (libc's `memcpy`, ESMF) is not sampled. The volume `protos-prof` is left on this machine.
 
 ### Not run
 
-- Gaea C7 with the fix, and the `wm` label's day runs (the cap's day was 480.0 s with the merged CATChem).
-- A profile of either pathway.
+- Gaea C7 with either commit, and the `wm` and `ccpp` labels' day runs (the cap's day was 480.0 s with the merged CATChem, the CCPP day 1657.7 s).
+- The whole `ci` label with `9efd688c` (55 of its 152 tests ran).
+- A profile on the cloud builder or with Intel; the shares above are Rosetta's.
 - The weather model with any merged CATChem.
