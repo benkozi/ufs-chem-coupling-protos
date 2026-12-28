@@ -2246,7 +2246,7 @@ The schemes are the same CATChem processes behind both entries; the drivers in f
 | | NUOPC cap | CCPP drivers |
 | --- | --- | --- |
 | Order of the four | the config's `run_phases`: sea salt, settling, dry deposition, wet deposition | the suite's: sea salt, wet deposition, settling, dry deposition |
-| Tracer state | the host's tracer field, aerosols converted between `ug/kg` and `kg/kg` by the cap | the framework's constituent array; one import and one tendency per process, each applied by `catchem_apply_tendency` |
+| Tracer state | the host's tracer field, aerosols converted between `ug/kg` and `kg/kg` by the cap | the framework's constituent array; since section 32, one conversion to CATChem's units per suite group and one write by the group's closing `catchem_apply_tendency` (before it: one import and one tendency per process, each applied by `catchem_apply_tendency`) |
 | Below zero | not clamped | clamped at zero on import |
 | Land or water | land where the land fraction is at or above the manifest's threshold | land where the land fraction or the leaf area index is above zero; sea ice where the ice fraction is above 0.5 |
 | Air density, relative humidity for settling | computed in the cap | computed in each driver, with gas constants that differ by about 2 parts in 10,000 and another formula for settling's relative humidity |
@@ -2682,7 +2682,7 @@ How the host declares the argument (`protos/ccpp/proto_ccpp_data.meta`); the sch
   type = catchem_emis_list_t
 ```
 
-The suite of the control rung, in order: group `catchem1` is `catchem_ccpp`, then the emission scheme, sea salt, dust, wet deposition, settling and dry deposition, each followed by `catchem_apply_tendency`; group `catchem2` is `so4chem` and `carbchem`, each followed by it. `tools/ccpp_suite.py` writes the scheme name `catchem_emis_driver` for the ladder's `extemis`.
+The suite of the control rung, in order: group `catchem1` is `catchem_ccpp`, then the emission scheme, sea salt, dust, wet deposition, settling and dry deposition, then `catchem_apply_tendency`; group `catchem2` is `so4chem` and `carbchem`, then `catchem_apply_tendency`. (Until section 32 the closing scheme followed every process.) `tools/ccpp_suite.py` writes the scheme name `catchem_emis_driver` for the ladder's `extemis`.
 
 What capgen (`b992db8`) required, found by running it: the type's table may sit in its own `.meta` file among the scheme files, and an argument of that type is passed like any other; every argument of a scheme must be in the host's metadata, the optional ones too; host and scheme must name each dimension alike. The type and argument tables follow the CCPP documentation's metadata rules ([`ccpp-table-properties` and `ccpp-arg-table`](https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/CompliantPhysicsParams.rst#L134-L376)), read from the rolling `main` snapshot and checked against the framework that is built.
 
@@ -2730,7 +2730,7 @@ Sea salt differs by 2.4e-7 over the two hours (section 27's pair, with dry depos
 
 - All eight processes run every step on every PET (60 invocations each in two hours), none reports an error on stdout, and the fire limiter's optics tables load through the scheme (`CATCHEM_EMISSION catchem_emis_init_mie: loaded 6 Mie optics tables for the BB emission limiter`, once per PET).
 - Conservation holds over all 33 hosted imports at every step: the arrays the scheme reads are the ones MET totals.
-- **Dust emits, and the two pathways agree on it.** The dust scheme changes its constituents in 50 of the 60 step lines (`dust_constituent_max_abs_delta` up to 149; the 10 zero lines are PETs and steps without an emitting column), MET's `dust1` total grows, and the five bins agree with the cap's within 1.783e-4. This tests the numbers of the five inputs the scheme binds from the list (clay and sand fractions, sediment supply, drag partition, threshold velocity). It holds only because the mock was changed so the scheme can emit (section 15: the threshold velocity, the drag partition and the soil moisture are chosen values); before that change the flux was zero at every step and the run proved only that the inputs arrived. The amounts are not physical: every land cell with valid soil fractions erodes.
+- **Dust emits, and the two pathways agree on it.** The dust scheme changes its constituents in 50 of the 60 step lines (`dust_constituent_max_abs_delta` up to 149, a line the schemes write only with `CATCHEM_CCPP_DEBUG=1` since section 32; the 10 zero lines are PETs and steps without an emitting column), MET's `dust1` total grows, and the five bins agree with the cap's within 1.783e-4. This tests the numbers of the five inputs the scheme binds from the list (clay and sand fractions, sediment supply, drag partition, threshold velocity). It holds only because the mock was changed so the scheme can emit (section 15: the threshold velocity, the drag partition and the soil moisture are chosen values); before that change the flux was zero at every step and the run proved only that the inputs arrived. The amounts are not physical: every land cell with valid soil fractions erodes.
 - **The totals are compared with the cap's control run**, tracer by tracer at every step (`wm_catchem_ccpp_cece_control_totals_match_the_cap`): the same science config, inventories and meteorology through `catchem_cece_control` and through this rung. 19 of 19 tracers are non-zero and within 3e-4. This is the only comparison that reaches dust, wet deposition and the two chemistry schemes. An earlier version of this section said the cap's control rung writes no totals file; that was wrong (MET writes the file in every run where CATChem runs; a stale output directory had been read).
 - **What the differences are made of** (two hours): dust 1.783e-4, `so2` 9.094e-5, `so4` 6.412e-5, `no3` and `oh` 1.036e-5, `h2o2` 1.028e-5, sea salt and the carbon tracers 2.8e-6 to 2.9e-6. Three probe runs on the cloud builder (not registered, their edits reverted) took them apart:
   - **Two constants are the main cause.** CATChem's drivers disagree on dry air's gas constant (287.0 in `src/core/catchem_constants.hpp` and `src/process/catchem_bridge_utilities.F90`, 287.05 in `drivers/ccpp/catchem_ccpp_conversion.F90`) and its molar mass (28.9644 against 28.9647). With both set to the core's values in the CCPP conversion module: dust 3.075e-6, `so4` 3.285e-6, `no3` 0, `oh` 2.8e-16, `h2o2` 7.5e-9, sea salt 2.36e-7, carbon at most 1.8e-7, `so2` 3.482e-5. The analytic pair with the same two constants: every tracer at 1e-15 except `oh` 1.403e-6 and sea salt 2.446e-7 (unchanged).
@@ -2748,10 +2748,10 @@ The fork's host runs the CATChem groups once over all of an MPI task's columns (
 
 ```text
 MET: CCPP host runs each group in 5 blocks of at most 500 columns
-MET: CCPP host, step 1: ccpp_physics_run group catchem1, columns 1 to 500: CATChem context rejected the token-bound host tendency contribution.
+MET: CCPP host, step 1: ccpp_physics_run group catchem1, columns 1 to 500: CATChem's group exchange needs all of the context's columns in one call: the host passed 500 columns by 127 levels and the context holds 2304 by 127.
 ```
 
-CATChem's CCPP context is created for all of a task's columns, and `ccpp_context_stage_tendency` (`extern/CATChem/src/api/CATChem_CCPP_Context.F90`) takes a scheme's tendency only in the context's shape, once per interval token. So the `first_column` argument of the emission and dust schemes, which indexes the host's whole-PET list from a block's first column, is always 1 in a run; it is exercised only by CATChem's `test_emis_list`. Sources: the CCPP technical documentation on `lb` and `ub` and on blocking only the run phase (https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/HostSideCoding.rst#L319-L472, https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/CompliantPhysicsParams.rst#L696-L760).
+CATChem's CCPP context is created for all of a task's columns, and a suite group's exchange holds one state for all of them: `catchem_ccpp_group_state` (`extern/CATChem/drivers/ccpp/catchem_ccpp_adapter.F90`) refuses a host constituent array of another extent before it opens anything (section 32; before it the refusal came one call later, from `ccpp_context_stage_tendency`, as "CATChem context rejected the token-bound host tendency contribution"). So the `first_column` argument of the emission and dust schemes, which indexes the host's whole-PET list from a block's first column, is always 1 in a run; it is exercised only by CATChem's `test_emis_list`. Sources: the CCPP technical documentation on `lb` and `ub` and on blocking only the run phase (https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/HostSideCoding.rst#L319-L472, https://github.com/NCAR/ccpp-doc/blob/a2f65334fda991fb7aa6a37716c003533529370e/CCPPtechnical/source/CompliantPhysicsParams.rst#L696-L760).
 
 ### Tests
 
@@ -2957,7 +2957,7 @@ Run times on the cloud builder, seconds, one run each:
 | `proto_wm_catchem_cece_control_cap` (cap) | 32.2 | 31.5 |
 | `proto_wm_catchem_ccpp_cece_control` | 128.5 | 112.3 |
 
-The control rung through CCPP is still 3.6 times the cap's. What is left is the design of the round trip, per process: three conversions of every constituent, the per-cell procedure calls, and the validation passes. Converting once per group of schemes and not once per scheme would divide that by the number of processes, and would change rounding (each process's result is clamped and rounded to host units before the next one today), so it is a change for CATChem's CCPP authors and not made here.
+The control rung through CCPP is still 3.6 times the cap's. What is left is the design of the round trip, per process: three conversions of every constituent, the per-cell procedure calls, and the validation passes. Converting once per group of schemes and not once per scheme would divide that by the number of processes, and would change rounding (each process's result is clamped and rounded to host units before the next one today), so it is a change for CATChem's CCPP authors and not made here. (It was made after all, by a decision of 2026-12-28: section 32.)
 
 ### Profiling locally
 
@@ -2975,3 +2975,156 @@ Then, in the same container layout: `make_mock_data --resolution C48 --out /prof
 - The whole `ci` label with `9efd688c` (55 of its 152 tests ran).
 - A profile on the cloud builder or with Intel; the shares above are Rosetta's.
 - The weather model with any merged CATChem.
+
+## 32. CATChem through CCPP: one unit conversion per suite group (issue #30, 2026-12-28)
+
+Section 31 left the eight-process control rung through CCPP at 3.6 times the cap's time and named the cause: every scheme converted every constituent to CATChem's units and back, differenced the result into a tendency, and a second scheme added it. The decision of 2026-12-28 was to restructure CATChem's CCPP drivers on `benkozi/CATChem` `feature/cece-coupling-ccpp`, and that bit-for-bit agreement with the earlier CCPP results is not required. This section is what was done.
+
+| | |
+| --- | --- |
+| CATChem commit | `d2ac06e1` on `feature/cece-coupling-ccpp` (local; not pushed), on top of section 31's `9efd688c` |
+| Prototype commit | the one that carries this section (local; not pushed) |
+| CATChem files | `docs/developer-guide/integration/ccpp.md`, `src/api/CATChem_CCPP_Context.F90` (the group's state in the registry), `drivers/ccpp/catchem_ccpp_context.F90`, `catchem_ccpp_adapter.F90`, `catchem_ccpp_conversion.F90` (one constant made public), `catchem_ccpp_lifecycle.F90`, `catchem_apply_tendency.F90`, `catchem_emis_driver.F90`, `catchem_photolysis.F90`, the eight process drivers, `tests/test_ccpp_group_exchange.F90` (new), `tests/test_ccpp_context.F90`, `tests/CMakeLists.txt`, `tests/ccpp-scm/run_case.py`, `tests/ccpp-scm/README.md` |
+| Prototype files | `tools/ccpp_suite.py`, `tools/tests/test_ccpp_suite.py`, the three `protos/ccpp/suites/suite_*.xml`, `protos/cece_met_catchem_ccpp/CMakeLists.txt` (the block refusal's message), `tools/defaults/ladder.yaml` (a comment), this file |
+
+### The exchange, before and now
+
+| | Before (section 31) | Now |
+| --- | --- | --- |
+| Host units to CATChem's | every process scheme, all mapped constituents in every cell | the first process scheme of a suite group, once |
+| What a process runs on | its own converted copy | the group's state in CATChem's context, as the processes before it left it |
+| CATChem's units back to the host's | every process scheme, all constituents in every cell, then differenced into a tendency and staged in the context | the group's closing scheme, once, and only the cells a process changed |
+| Writing the host | `catchem_apply_tendency` after every process: validate the staged tendency, add it | `catchem_apply_tendency` once at the end of the group: write the converted value, add the increment to the host's tendency array |
+| Levels-deep copies of the tracer state per scheme | four (the staging array, its copy for the difference, the converted candidate, the context's tendency) | none; per group one (the baseline the closing scheme compares against) and the four densities |
+| Rounding | each process's result clamped at zero and rounded to host units before the next process | once per group |
+
+This mirrors the cap, which converts once per step for all processes together.
+
+The routines are `catchem_ccpp_group_state` and `catchem_ccpp_group_publish` in `drivers/ccpp/catchem_ccpp_adapter.F90`. The first is called by every process scheme where `catchem_ccpp_gather` was. In a group's first call it gathers the host's mapped constituents into the context's working buffer, copies that to the baseline, keeps the four air densities the conversion used and a 64-bit checksum of the mapped host values, and returns a pointer to the working buffer. In every later call of the group it returns the same pointer and gathers nothing. The second is called by the closing scheme. It refuses a host whose checksum changed, converts every cell whose working value differs from the baseline into a spare buffer of the context while checking it (finite, not negative, convertible, representable in the host's kind, and so is the tendency it adds to), and only when every cell has passed writes the host: the cell gets the converted value and the host's tendency array gains the difference. A cell no process changed is not written and keeps its bits, which a round trip through CATChem's units would not give. The registry (`src/api/CATChem_CCPP_Context.F90`) holds whether a group is open, for which interval token, the checksum and the densities: `ccpp_context_group_begin`, `_group_end`, `_group_is_open`, `_group_buffers`.
+
+`catchem_ccpp_stage_tendency`, `catchem_ccpp_apply_tendency` and `catchem_ccpp_cancel_tendency` are gone from the adapter. The registry's exchange and tendency routines they called are kept (`test_ccpp_context` exercises them); no driver calls them now.
+
+### The suites
+
+No scheme was added, removed or renamed, and no `.meta` file changed. What changed is where `catchem_apply_tendency` stands: once, as the last scheme of each group that holds a process, and not after every process. `tools/ccpp_suite.py` writes that (`CLOSING_SCHEME`; a group without a process gets none), and the three checked-in suites are regenerated:
+
+```
+catchem1: catchem_ccpp, catchem_emis_driver, catchem_seasalt_driver, catchem_dust_driver, catchem_wetdep_driver, catchem_settling_driver, catchem_drydep_driver, catchem_apply_tendency
+catchem2: catchem_so4chem_driver, catchem_carbchem_driver, catchem_apply_tendency
+```
+
+(the control suite; `suite_met_catchem_ccpp.xml` and `suite_cece_met_catchem_ccpp.xml` are the same shape with fewer processes).
+
+**A suite in the old layout still runs.** With `catchem_apply_tendency` after every process, each closing call ends the group the process before it opened, and the next process opens another: one conversion each way per process, the changed cells only. That is the layout of the fork's fv3atm suites (`bbakernoaa/fv3atm@e9ac760`, `ccpp/suites/suite_CATChem_EmissionRemoval.xml` and `suite_CATChem_EmissionChemistryRemoval.xml`) and of CATChem's own `tests/ccpp/suites/*.xml`, which are not edited here. They need no change to keep working, and get the larger saving when their closing scheme is moved to the end of each group. A closing scheme that finds no group open does nothing.
+
+**Nothing else may write the tracers inside a CATChem group.** Read for this change: the groups `catchem1` and `catchem2` hold only CATChem schemes in the three prototype suites (the generator writes nothing else into them) and in the fork's two fv3atm suites at `e9ac760` (read through the GitHub API, 2026-12-28). It is also enforced and not only read: the closing scheme refuses a host whose mapped constituents changed since the group's first scheme, and publishes nothing.
+
+### One deviation from the decision's wording
+
+The decision has the group's opening `catchem_ccpp` scheme gather the constituents. `catchem_ccpp` has no run phase (its entry points are `timestep_init` and `timestep_final`) and stands in `catchem1` only, so it cannot open `catchem2`'s exchange, and the densities the conversion needs are arguments of the process schemes, not of `catchem_ccpp`. The group therefore opens in the first process scheme that runs in it. The effect is the one decided: one conversion per group.
+
+### What is refused, by name
+
+| Case | Message (start) | Where |
+| --- | --- | --- |
+| the host hands a group a block of the context's columns | `CATChem's group exchange needs all of the context's columns in one call: the host passed N columns by M levels and the context holds ...` | `catchem_ccpp_group_state`, before anything opens. Registered: `proto_cece_met_catchem_ccpp_blocks_fails`, `log_cece_met_catchem_ccpp_blocks` (section 30) |
+| the mapped host constituents changed between a group's first scheme and its closing scheme | `CATChem's host constituents changed between the group's first scheme and its closing scheme; ... Nothing was published.` | `catchem_ccpp_group_publish`; the group is discarded. `test_ccpp_group_exchange` |
+| a process left a negative or nonfinite value, or one that does not convert or fit the host's kind | `CATChem output contains a negative value: <species>` and its neighbours | `catchem_ccpp_group_publish`, first pass; the host is untouched. `test_ccpp_group_exchange` |
+| a group ran process schemes and the suite has no closing scheme after them | `CATChem could not close the host interval: a suite group ran process schemes without catchem_apply_tendency after them ...` | `catchem_ccpp_timestep_final`; the registry refuses to close an interval over an open group. The registry's refusal is in `test_ccpp_context` and `test_ccpp_group_exchange`; no registered run reaches the lifecycle scheme's message |
+| a group opened outside an interval, or with another interval's token | `CATChem cannot open a group exchange: ...` | `catchem_ccpp_group_state`. `test_ccpp_group_exchange`, `test_ccpp_context` |
+
+Photolysis changes no constituent, so it never opens a group (`join_only`): inside an open group it reads the group's state, otherwise it gathers into an array of its own, as before. `suite_CATChem_Photolysis.xml` has no closing scheme and needs none.
+
+### What changes for a host
+
+- **Results, at rounding level.** There is no clamp at zero and no rounding to host units between the processes of a group. Measured below: 2.1e-15 on the totals of the profiled run.
+- **A negative mapped host value no longer stops the run.** `catchem_ccpp_stage_tendency` aborted with "CATChem before-state contains a negative mapped concentration". The gather takes a negative host value as zero, as it always did (FV3's transport leaves small negatives), and now a cell no process changes keeps its host value, negative or not; a cell a process changes is written from the clamped state. A negative or nonfinite result of a process still fails the publication. This is a default the user may overturn.
+- **The host's tendency array** gains one increment per group and not one per process; with the old layout, one per process as before.
+- **stdout.** `CATCHEM_HOST_UPDATE` and `CATCHEM_HOST_STATE_APPLIED MAXABS_INCREMENT=` are written once per publication, so once per group. The per-process lines `CATCHEM_SIGNAL name=<process>_constituent_max_abs_delta` are written only with the debug switch. Sections 29 and 30 quote them from runs before this change.
+
+### The debug switch
+
+`CATCHEM_CCPP_DEBUG=1` in the environment (read once; `catchem_ccpp_debug()`), off by default, turns on what costs a pass or a copy per process: the scan of a process's whole result for nonfinite values, naming the process (without it the closing scheme finds the value and names the species); the checksum of the host at every scheme of a group and not only at its closing; and the `<process>_constituent_max_abs_delta` signal, which needs a copy of the state. CATChem's single-column harness reads those signals, so `tests/ccpp-scm/run_case.py` sets the switch. The host field checks at binding (`catchem_ccpp_bind_met_*`) are always on and are one pass each where they were two.
+
+### The gather's conversion in the loop
+
+After the restructure the gather was still the largest piece of the exchange in the profile (12.7 of 144.6 CPU seconds), 7.3 of it in calls of a module procedure per cell and constituent. `catchem_ccpp_host_to_dry` converts one constituent in one loop with the species' branch taken once, in the order of operations of `catchem_gas_mass_ratio_to_dry_ppmv`, `catchem_host_ppmv_to_dry` and `catchem_aerosol_mass_ratio_to_dry_ug_kg`, so a converted layer has their bits. It reports nothing about a value that does not convert: it declines the whole constituent, and the gather then converts it one value at a time, as before, to name the value. `M_DRY_AIR_KG_MOL` in `catchem_ccpp_conversion.F90` is public for it. The publication's conversion is not inlined: it runs on changed cells only (2.6e6 calls in the profiled run, 2.5 CPU seconds).
+
+### Tests
+
+| Test | Where | What it holds |
+| --- | --- | --- |
+| `test_ccpp_group_exchange` (new; labels `ccpp`, `context`, `dataflow`) | `extern/CATChem/tests/test_ccpp_group_exchange.F90`, built with `CATCHEM_CCPP_TEST_STUBS=ON` from the test and the adapter's three sources | no group outside an interval; a closing call without a group does nothing; a block of the columns is refused by name and opens nothing; the first call's state is `catchem_ccpp_gather`'s bit for bit; the second call returns the same storage and does not gather again; the interval does not close over an open group; the publication writes changed cells equal to `catchem_ccpp_convert_to_host`, the tendency gains the increment, and every other cell keeps its bits (a negative one and an unmapped tracer among them); a host changed inside the group is refused and not written, and the group is discarded; a negative result fails the whole publication; the interval closes afterwards. For the in-loop conversion: the bits of the checked per-value conversion for gases and aerosols, mass ratio and mole fraction, dry, moist and total-condensate bases; and a constituent with an overflowing or infinite value, a zero or negative density, a zero molar mass or an unknown basis or amount type is declined. It reports through its exit status |
+| `test_ccpp_context` (cases added) | `extern/CATChem/tests/test_ccpp_context.F90` | the registry's group lifecycle: begin outside an interval and with a wrong token are pending; open, join, is-open; the buffers' shape; the interval does not close over an open group; end with another token is pending; a second group in one interval; a stale handle |
+| `tools/tests/test_ccpp_suite.py` | prototypes | a group's process schemes are followed by one closing scheme, last; a group without a process has none; the generated text of the removal suite |
+| `ccpp_suites_in_sync`, `log_cece_met_catchem_ccpp_blocks`, the three `*_totals_match_the_cap` and `*_differ_at_zero_tolerance` | prototypes, CTest | the checked-in suites are the generator's; the block refusal's new message is in the PET log; the totals against the cap at the tolerances of sections 27 and 30 |
+
+Red first: `test_ccpp_group_exchange` did not compile before the routines existed (`catchem_ccpp_group_state`, then `catchem_ccpp_host_to_dry`, not found in the module), and `test_ccpp_suite.py` failed four cases before the generator changed. The registry's cases were written after its code; they and the rest were checked by breaking the code in a scratch copy, one fault at a time:
+
+| Fault | Fails with |
+| --- | --- |
+| the publication writes every cell | `cells no process changed keep their bits`, `and their tendency` |
+| no checksum refusal | `a host changed inside the group is refused`, `and is not written` |
+| every call gathers | `and without gathering again` |
+| the registry closes an interval over an open group | `the interval does not close over an open group` (`test_ccpp_context`) |
+| the gas factor of the in-loop conversion computed once (`M_dry/M*1e6`) | `the loop gives the bits of the checked conversion` |
+| the in-loop conversion does not notice an overflow | `a layer with a value that does not convert is refused` |
+| it does not check the densities | the same, on the negative density (a case added because the first version of the test passed this fault) |
+| it does not take negative host values as zero | `the loop gives the bits of the checked conversion` |
+
+### Measured (2026-12-28)
+
+| Check | Where | Result |
+| --- | --- | --- |
+| `test_ccpp_group_exchange`, `test_ccpp_context` | local image (GCC 13, Rosetta), a copy of the CATChem tree built with `CATCHEM_BUILD_TESTING=ON CATCHEM_BUILD_CCPP=ON CATCHEM_CCPP_TEST_STUBS=ON` | pass |
+| CATChem `ctest -R "ccpp\|context\|emis"` in that build | the same | 18 of 22 pass; 4 not run: `test_ccpp_restart_capability`, `test_ccpp_layout`, `test_ccpp_property_mapping`, `test_ccpp_integration` link `CCPP_CATChem_interface`, which does not build with the test stubs upstream of this change (`ccpp_host_constituents.mod` is not provided, and the stubs' `const_index` is a function where the scheme calls a subroutine). `test_ccpp_property_mapping` built from the adapter's sources in a scratch copy passes |
+| CATChem's whole suite in that build, before the in-loop conversion | the same | all pass but those four and `test_fetch_deps` (the MUSICA pin table, section 31) |
+| CATChem's pre-commit hooks on the changed files (whitespace, end of file, `findent`, `gersemi`, codespell) | local | pass |
+| `uv run pytest -q` | local | 464 passed, coverage gate 100% |
+| the profiled run with `CATCHEM_CCPP_DEBUG=1` | local image | 720 `<process>_constituent_max_abs_delta` lines (240 each for sea salt, dry and wet deposition), none without the switch; `met_tracer_totals.yaml` byte for byte the run's without it; 35 s against 29 s |
+| `met_tracer_totals.yaml` of the profiled run against section 31's | local image | largest relative difference 2.1e-15 (`seas4`); against the cap's 4.096e-6 (`seas2`), as before |
+| the same, before and after the in-loop conversion | local image | identical byte for byte (`cmp`) |
+| `tools/ci.sh test ci` | cloud builder (GCC 13) | **152 of 152 in 597.1 s** (12:55 with the image build); 740.7 s in section 31 |
+| `tools/ci.sh test wm` (the control pair over the day, 120 steps) | cloud builder | **18 of 18 in 933.0 s** (16:05 with the image build); 2168 s in section 30's run. `proto_wm_catchem_ccpp_cece_control_day` **544.9 s** (1657.7 s then), the cap's `proto_wm_catchem_cece_control` 357.4 s (480.0 s then, before section 31's fingerprint fix): 1.52 times the cap's, from 3.5. The day's totals against the cap: largest 2.223e-04 (`so2`), dust 1.891e-04, `so4` 6.412e-05, as in section 30. Resident memory at the end 1,417,556 KB on PET 0 (1,397,396 then; ceiling 1,700,000), the cap's 1,311,616 KB |
+| `tools/ci.sh test ci -R "cece_met_catchem_ccpp\|ccpp_suite"`, after the block refusal's message was moved to a buffer of its own | cloud builder | 21 of 21, `log_cece_met_catchem_ccpp_blocks` among them; the image layers were cached, so the `wm` run above was built from the same CATChem sources |
+
+Run times on the cloud builder, seconds, one run each (two hours, 10 steps):
+
+| Test | section 31 (`9efd688c`) | now | the cap, now |
+| --- | --- | --- | --- |
+| `proto_met_catchem_ccpp` (four processes) | 54.9 | **23.5** | 18.4 (`proto_met_catchem_removal`) |
+| `proto_cece_met_catchem_ccpp` (emissions and sea salt) | 23.8 | **10.1** | 7.7 (`proto_cece_met_catchem_cap`) |
+| `proto_wm_catchem_ccpp_cece_control` (eight processes) | 112.3 | **43.3** | 32.0 (`proto_wm_catchem_cece_control_cap`) |
+
+The control rung through CCPP is 1.36 times the cap's, from 3.6 times. The decision's rough estimate was 45 s.
+
+**The comparisons against the cap did not move.** The decision expected the differences to shrink. Over the two hours they are, to the four digits printed, what sections 27 and 30 measured: 2.800e-06 (sea salt, `met_catchem_ccpp`), 1.640e-04 (`oh`, `cece_met_catchem_ccpp`), 1.783e-04 (dust, the control pair; `so2` 9.094e-05, `so4` 6.412e-05). So the per-process rounding was never a visible part of them, which agrees with section 30's attribution to the three dry-air definitions, and the tolerances stay where they were (`PROTOS_CCPP_TOTALS_RTOL` 6e-5, `PROTOS_CCPP_CECE_TOTALS_RTOL` 2e-4, `PROTOS_CCPP_CONTROL_TOTALS_RTOL` 3e-4).
+
+### The profile after it
+
+Section 31's pair and method (`met_catchem_ccpp` without settling, the analytic grid, 40 steps, 6 PETs, the local image under Rosetta), CPU seconds summed over the six PETs:
+
+| | Cap | CCPP, section 31 | group exchange | and the in-loop gather |
+| --- | --- | --- | --- | --- |
+| the processes themselves (`Core::execute_process`) | 110.9 | 110.0 | 109.0 | 105.6 |
+| host units to CATChem's (`catchem_ccpp_gather`; now inside `catchem_ccpp_group_state`, with the baseline copy and the checksum) | | 41.2 | 12.7 | 3.1 |
+| back to host units and the tendency (`catchem_ccpp_stage_tendency`) | | 54.7 | | |
+| the closing scheme (`catchem_apply_tendency_run`; now the conversion of changed cells and the write) | | 45.8 | 6.0 | 6.1 |
+| the wet deposition driver's `interpolate_flux_to_interfaces` | | 7.0 | 6.8 | 6.7 |
+| total in the model's advance | 125.7 | 281.5 | 144.6 | 128.8 |
+| wall time of the run | 27 s | 65 s | 33 s | 29 s |
+
+Conversion calls per run: 4.8e9 before, 1.6e9 after the restructure (240 gathers), 2.6e6 with the in-loop gather (the publication's changed cells). `gprof` shows the adapter's `canonical_to_host_value` as `write_met_ledger_end`, a neighbouring local symbol.
+
+### What is left of the gap
+
+On the cloud builder the control rung through CCPP takes 4.4 s a step against the cap's 3.0 s (PET 0's log timestamps, steps 1 to 10, the run before the in-loop gather). The local profile has 23 CPU seconds outside the processes where the cap has 15. The named pieces: the wet deposition driver's flux interpolation (6.7), the closing scheme (6.1), the group's opening (3.1, of it 1.7 the baseline copy and the checksum), `catchem_ccpp_timestep_final` (2.3), and `catchem_gfs_density_state` (1.3), which every process scheme computes and only a group's first one uses. Not measured: the CCPP run's stdout (every process writes its diagnostics per PET and step), the framework's own constituent copies, and the control rung's dust and chemistry schemes, which the profiled pair does not run.
+
+### Not run
+
+- Gaea C7, Intel, and the `ccpp` label's day run of the analytic pair, with this change.
+- Any run after two comment-and-documentation edits made last (`catchem_emis_driver.F90`'s header, `docs/developer-guide/integration/ccpp.md`); the hooks ran on them.
+- CATChem's single-column harness (`tests/ccpp-scm`, needs CCPP-SCM): `run_case.py` and its README are edited and not executed. Its suites keep the old layout, which the tests above cover through the adapter and not through a suite.
+- The fork's fv3atm host with this CATChem. Its suites were read, not run.
+- A registered run that reaches the lifecycle scheme's message for a group without a closing scheme, or the closing scheme's refusals through a suite.
+- A profile of the control pair: it reads NetCDF, so it needs the cloud builder, where `esmApp` is not exported.

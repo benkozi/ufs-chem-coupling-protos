@@ -7,15 +7,10 @@
     </subcycle>
     <subcycle loop="1">
       <scheme>catchem_emis_driver</scheme>
-      <scheme>catchem_apply_tendency</scheme>
       <scheme>catchem_seasalt_driver</scheme>
-      <scheme>catchem_apply_tendency</scheme>
       <scheme>catchem_dust_driver</scheme>
-      <scheme>catchem_apply_tendency</scheme>
       <scheme>catchem_wetdep_driver</scheme>
-      <scheme>catchem_apply_tendency</scheme>
       <scheme>catchem_settling_driver</scheme>
-      <scheme>catchem_apply_tendency</scheme>
       <scheme>catchem_drydep_driver</scheme>
       <scheme>catchem_apply_tendency</scheme>
     </subcycle>
@@ -23,7 +18,6 @@
   <group name="catchem2">
     <subcycle loop="1">
       <scheme>catchem_so4chem_driver</scheme>
-      <scheme>catchem_apply_tendency</scheme>
       <scheme>catchem_carbchem_driver</scheme>
       <scheme>catchem_apply_tendency</scheme>
     </subcycle>

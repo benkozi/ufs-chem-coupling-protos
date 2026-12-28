@@ -222,9 +222,10 @@ set_tests_properties(
 # --- more than one block per PET: refused by CATChem ---------------------------------------------------------
 # The fork's host runs the CATChem groups once over all of an MPI task's columns (fv3atm ccpp/CCPP_driver.F90:
 # lb=1, ub=GFS_control%ncols, beside physics groups it runs chunk by chunk), and so does MET. That is a
-# requirement, not a choice: CATChem's CCPP context is created for all of a task's columns, and it accepts a
-# scheme's tendency only in that extent (extern/CATChem/src/api/CATChem_CCPP_Context.F90,
-# ccpp_context_stage_tendency: the contribution's shape has to be the context's). This run asks MET for blocks
+# requirement, not a choice: CATChem's CCPP context is created for all of a task's columns, and a suite group's
+# exchange holds one state for all of them (extern/CATChem/drivers/ccpp/catchem_ccpp_adapter.F90,
+# catchem_ccpp_group_state: the host's constituent array has to have the context's extent, and the group's first
+# process scheme refuses one that does not before it opens anything). This run asks MET for blocks
 # of PROTOS_CCPP_BLOCK_SIZE columns (staged with --ccpp-block-size; a PET's 2304 columns would be five calls of
 # the run phase per group) and has to stop in its first step, on its first block, with the adapter's message.
 # If CATChem ever takes a block, this test fails and the blocked runs can be compared with the one-block ones.
@@ -252,7 +253,7 @@ set_tests_properties(
 file(
   WRITE ${CMAKE_CURRENT_BINARY_DIR}/log_cece_met_catchem_ccpp_blocks.spec
   "count 6 PET[0-9]+ +MET: CCPP host runs each group in ${_ccpp_blocks} blocks of at most ${PROTOS_CCPP_BLOCK_SIZE} columns
-require MET: CCPP host, step 1: ccpp_physics_run group catchem1, columns 1 to ${PROTOS_CCPP_BLOCK_SIZE}: CATChem context rejected the token-bound host tendency contribution
+require MET: CCPP host, step 1: ccpp_physics_run group catchem1, columns 1 to ${PROTOS_CCPP_BLOCK_SIZE}: CATChem's group exchange needs all of the context's columns in one call: the host passed ${PROTOS_CCPP_BLOCK_SIZE} columns by [0-9]+ levels and the context holds 2304 by [0-9]+
 forbid MET: CCPP host, step [2-9]
 "
 )

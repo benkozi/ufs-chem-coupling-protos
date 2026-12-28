@@ -168,7 +168,7 @@ rungs:
       so4chem: 'off'
       carbchem: 'off'
   # The ccpp processes in the order of the fork's suite (bbakernoaa/fv3atm): sea salt, wet deposition, settling,
-  # dry deposition, each followed by catchem_apply_tendency.
+  # dry deposition, then catchem_apply_tendency once, which writes the group's result to the host.
   met_catchem_ccpp:
     components:
       - ATM

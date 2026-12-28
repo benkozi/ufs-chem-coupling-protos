@@ -2,9 +2,12 @@
 
 Under capgen a suite is a build input: the prototypes' build compiles every `suite_*.xml` of
 `protos/ccpp/suites` into esmApp. The files are generated here from the ladder, one per suite a rung names
-(`ccpp_suite`), with the rung's ccpp processes in the layout of the fork's host (bbakernoaa/fv3atm,
+(`ccpp_suite`), with the rung's ccpp processes in the groups of the fork's host (bbakernoaa/fv3atm,
 `suite_CATChem_*.xml`): group `catchem1` holds `catchem_ccpp` and then the emission and removal processes,
-group `catchem2` the chemistry, and every process scheme is followed by `catchem_apply_tendency`.
+group `catchem2` the chemistry. Each group ends with `catchem_apply_tendency`, once: the group's first process
+scheme converts the host's constituents to CATChem's units, the group's processes run on that state, and the
+closing scheme writes the host. (The fork lists the closing scheme after every process, which still works and
+costs one conversion round trip per process.)
 
     python -m tools.ccpp_suite            write protos/ccpp/suites/ (stale suite files are removed)
     python -m tools.ccpp_suite --check    exit 1 when the directory is not what the ladder gives
@@ -33,7 +36,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The processes of the fork's second group; every other process runs in the first.
 CHEMISTRY = ("so4chem", "carbchem", "gaschem", "photolysis")
 LIFECYCLE_SCHEME = "catchem_ccpp"
-TENDENCY_SCHEME = "catchem_apply_tendency"
+# The scheme that ends a group: it writes the group's result to the host's constituents and tendencies.
+CLOSING_SCHEME = "catchem_apply_tendency"
 # A process whose scheme is not catchem_<process>_driver: the external emissions (drivers/ccpp/catchem_emis_driver).
 SCHEME_NAMES = {"extemis": "catchem_emis_driver"}
 SUITE_GLOB = "suite_*.xml"
@@ -77,16 +81,18 @@ class Suite(Strict):
 
 
 def _subcycle(processes: Sequence[str]) -> list[str]:
-    """One subcycle of process schemes, each followed by the scheme that applies its tendency; nothing when empty."""
+    """One subcycle of a group's process schemes and then its closing scheme; nothing when empty."""
     if not processes:
         return []
-    lines = ['    <subcycle loop="1">']
-    for process in processes:
-        lines += [
-            f"      <scheme>{SCHEME_NAMES.get(process, f'catchem_{process}_driver')}</scheme>",
-            f"      <scheme>{TENDENCY_SCHEME}</scheme>",
-        ]
-    return [*lines, "    </subcycle>"]
+    return [
+        '    <subcycle loop="1">',
+        *(
+            f"      <scheme>{SCHEME_NAMES.get(process, f'catchem_{process}_driver')}</scheme>"
+            for process in processes
+        ),
+        f"      <scheme>{CLOSING_SCHEME}</scheme>",
+        "    </subcycle>",
+    ]
 
 
 def ladder_suites(ladder: ld.Ladder) -> list[Suite]:

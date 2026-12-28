@@ -7,7 +7,6 @@
     </subcycle>
     <subcycle loop="1">
       <scheme>catchem_emis_driver</scheme>
-      <scheme>catchem_apply_tendency</scheme>
       <scheme>catchem_seasalt_driver</scheme>
       <scheme>catchem_apply_tendency</scheme>
     </subcycle>
